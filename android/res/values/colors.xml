@@ -1,14 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ground">#12100E</color>
-    <color name="card">#1F1C19</color>
-    <color name="track">#38332E</color>
+    <color name="ground">#0C0E11</color>
+    <color name="glow">#33203A</color>
+    <color name="track">#33363D</color>
     <color name="press">#33FFFFFF</color>
-    <color name="text">#F3EDE4</color>
-    <color name="dim">#A89F94</color>
-    <color name="clay">#D97757</color>
+    <color name="text">#F5F6F8</color>
+    <color name="dim">#A9AEB9</color>
+    <color name="clay">#E08A6B</color>
     <color name="clay_ink">#1B0F0A</color>
-    <color name="good">#8DBB6A</color>
+    <color name="cpu">#2DD4BF</color>
+    <color name="ram">#A78BFA</color>
+    <color name="disk">#84CC16</color>
+    <color name="temp">#F97316</color>
+    <color name="good">#7BD389</color>
     <color name="warn">#E3B04B</color>
-    <color name="bad">#EE6A5F</color>
+    <color name="bad">#F87171</color>
+    <color name="net_up">#60A5FA</color>
+    <color name="swap">#F472B6</color>
 </resources>

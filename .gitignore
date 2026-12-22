@@ -1,1 +1,4 @@
 android/signing.jks
+__pycache__/
+android/build/
+*.idsig

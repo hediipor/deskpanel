@@ -214,7 +214,7 @@ final class Link {
         return hex(mac.doFinal((role + ":" + fp).getBytes("UTF-8")));
     }
 
-    private static String hex(byte[] bytes) {
+    static String hex(byte[] bytes) {
         StringBuilder out = new StringBuilder();
         for (byte b : bytes) out.append(Character.forDigit((b >> 4) & 15, 16)).append(Character.forDigit(b & 15, 16));
         return out.toString();
