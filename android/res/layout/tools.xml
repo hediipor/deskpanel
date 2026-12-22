@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/tools" android:layout_width="match_parent" android:layout_height="match_parent" android:baselineAligned="false" android:paddingStart="7dp" android:paddingEnd="7dp" android:paddingTop="7dp">
+    <LinearLayout android:orientation="vertical" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent">
+        <LinearLayout style="@style/Card" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:text="@string/focus_timer" android:textColor="@color/text" android:textSize="13sp" android:singleLine="true" android:ellipsize="end" android:layout_weight="1" android:fontFamily="sans-serif-medium"/>
+            </LinearLayout>
+            <TextView android:id="@+id/focus_left" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:gravity="center" android:textColor="@color/text" android:textSize="44sp" android:singleLine="true" android:fontFamily="sans-serif-medium"/>
+            <TextView android:id="@+id/focus_note" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/dim" android:textSize="13sp" android:singleLine="true" android:ellipsize="end" android:gravity="center"/>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="6dp" android:layout_marginBottom="3dp">
+            <Button android:id="@+id/focus_short" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:text="@string/minutes_25" android:textAllCaps="false" android:textSize="16sp" android:minWidth="0dp" android:textColor="@color/text"/>
+            <Button android:id="@+id/focus_long" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:text="@string/minutes_50" android:textAllCaps="false" android:textSize="16sp" android:minWidth="0dp" android:textColor="@color/text" android:layout_marginStart="7dp" />
+            <Button android:id="@+id/focus_stop" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:text="@string/stop" android:textAllCaps="false" android:textSize="16sp" android:minWidth="0dp" android:textColor="@color/text"/>
+            </LinearLayout>
+        </LinearLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="60dp" android:layout_marginTop="7dp">
+            <Button android:id="@+id/mic" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:text="@string/mic" android:textAllCaps="false" android:textSize="14sp" android:minWidth="0dp" android:textColor="@color/text"/>
+            <Button android:id="@+id/lock" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:text="@string/lock" android:textAllCaps="false" android:textSize="14sp" android:minWidth="0dp" android:textColor="@color/text" android:layout_marginStart="7dp" />
+            <Button android:id="@+id/screens" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:text="@string/screens" android:textAllCaps="false" android:textSize="14sp" android:minWidth="0dp" android:textColor="@color/text" android:layout_marginStart="7dp" />
+        </LinearLayout>
+    </LinearLayout>
+    <LinearLayout android:orientation="vertical" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:layout_marginStart="7dp">
+        <LinearLayout style="@style/Card" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="54" android:paddingTop="0dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:text="@string/projects" android:textColor="@color/text" android:textSize="13sp" android:singleLine="true" android:ellipsize="end" android:layout_weight="1" android:fontFamily="sans-serif-medium"/>
+                <TextView android:id="@+id/project_add" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/add" android:textColor="@color/text" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" android:gravity="center" android:minHeight="44dp" android:paddingStart="12dp" android:paddingEnd="4dp" android:background="?android:attr/selectableItemBackground"/>
+            </LinearLayout>
+            <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"><LinearLayout android:id="@+id/projects" android:orientation="vertical" android:layout_width="match_parent" android:layout_height="wrap_content"/></ScrollView>
+        </LinearLayout>
+        <LinearLayout style="@style/Card" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="46" android:paddingTop="0dp" android:layout_marginTop="7dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:text="@string/clipboard" android:textColor="@color/text" android:textSize="13sp" android:singleLine="true" android:ellipsize="end" android:layout_weight="1" android:fontFamily="sans-serif-medium"/>
+                <TextView android:id="@+id/clips_clear" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/clear" android:textColor="@color/text" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" android:gravity="center" android:minHeight="44dp" android:paddingStart="12dp" android:paddingEnd="4dp" android:background="?android:attr/selectableItemBackground"/>
+            </LinearLayout>
+            <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"><LinearLayout android:id="@+id/clips" android:orientation="vertical" android:layout_width="match_parent" android:layout_height="wrap_content"/></ScrollView>
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

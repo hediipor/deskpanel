@@ -9,7 +9,7 @@ import android.widget.HorizontalScrollView;
 
 /** Pages side by side, each as wide as the screen. A swipe always ends on a whole page. */
 public final class Pager extends HorizontalScrollView {
-    static final int HOME = 2;
+    static final int HOME = 3;
 
     interface Listener { void onPage(int page); }
 

@@ -9,6 +9,15 @@ command -v openssl >/dev/null || missing="$missing openssl"
 command -v playerctl >/dev/null || missing="$missing playerctl"
 command -v xdg-open >/dev/null || missing="$missing xdg-utils"
 command -v gtk-launch >/dev/null || missing="$missing libgtk-3-bin"
+command -v notify-send >/dev/null || missing="$missing libnotify-bin"
+command -v xclip >/dev/null || missing="$missing xclip"
+[ -z "${WAYLAND_DISPLAY:-}" ] || command -v wl-copy >/dev/null || missing="$missing wl-clipboard"
+case "${XDG_CURRENT_DESKTOP:-}" in *KDE*)
+  command -v kde-inhibit >/dev/null || missing="$missing kde-cli-tools"
+  if [ -n "${WAYLAND_DISPLAY:-}" ] && ! command -v kscreen-doctor >/dev/null; then
+    if apt-cache show libkscreen-bin >/dev/null 2>&1; then missing="$missing libkscreen-bin"; else missing="$missing libkf5screen-bin"; fi
+  fi
+esac
 command -v pactl >/dev/null || command -v wpctl >/dev/null || missing="$missing pulseaudio-utils"
 if [ -n "$missing" ]; then
   echo "Installing:$missing"
@@ -43,6 +52,9 @@ sleep 2
 [ -w /dev/uinput ] || echo "Copy and Paste start working after you restart the computer."
 systemctl --user is-active --quiet deskpanel || { journalctl --user -u deskpanel -n 20 --no-pager; exit 1; }
 
+python3 "$HOME/.local/share/deskpanel/deskpanel.py" claude-alerts on \
+  && echo "Claude Code now tells the phone when it is done or needs you. To stop that:" \
+  && echo "  python3 ~/.local/share/deskpanel/deskpanel.py claude-alerts off"
 command -v gh >/dev/null || echo "For the GitHub view: sudo apt install gh, then gh auth login"
 [ -e "$HOME/.claude/.credentials.json" ] || echo "For your Claude limits: run claude in a terminal once and sign in"
 PYTHONPATH="$HOME/.local/share/deskpanel" PYTHONDONTWRITEBYTECODE=1 python3 -c "import deskpanel; deskpanel.screenshot_command()" 2>/dev/null \

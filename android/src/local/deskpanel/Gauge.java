@@ -47,7 +47,7 @@ public final class Gauge extends View {
         float big = Math.max(1, Math.min(1.4f, getHeight() / (130 * dp))); // the Claude page has larger ones
         dp *= big;
         sp *= big;
-        float width = getWidth(), middle = width / 2, line = 6 * dp, words = 34 * sp;
+        float width = getWidth(), middle = width / 2, line = 6 * dp, words = 36 * sp;
         float size = Math.min(width - 16 * dp, getHeight() - words - 20 * dp);
         float top = (getHeight() - size - words) / 2;
         box.set(middle - size / 2 + line / 2, top + line / 2, middle + size / 2 - line / 2, top + size - line / 2);
@@ -59,7 +59,7 @@ public final class Gauge extends View {
 
         text.setTextAlign(Paint.Align.LEFT);
         text.setTypeface(bold);
-        text.setTextSize(10 * sp);
+        text.setTextSize(12 * sp);
         float unitWidth = text.measureText(unit);
         text.setTextSize(18 * sp);
         float valueWidth = text.measureText(value);
@@ -71,16 +71,16 @@ public final class Gauge extends View {
         float x = middle - (valueWidth + unitWidth) / 2, y = box.centerY() - (text.ascent() + text.descent()) / 2;
         text.setColor(bright);
         canvas.drawText(value, x, y, text);
-        text.setTextSize(10 * sp);
+        text.setTextSize(12 * sp);
         text.setColor(dim);
         canvas.drawText(unit, x + valueWidth, y, text);
 
         text.setTextAlign(Paint.Align.CENTER);
-        text.setTextSize(12 * sp);
-        text.setColor(color);
-        canvas.drawText(String.valueOf(getTag()), middle, top + size + 16 * sp, text);
+        text.setTextSize(13 * sp);
+        text.setColor(bright);
+        canvas.drawText(String.valueOf(getTag()), middle, top + size + 17 * sp, text);
         text.setTypeface(narrow);
         text.setColor(dim);
-        canvas.drawText(detail, middle, top + size + 31 * sp, text);
+        canvas.drawText(detail, middle, top + size + 33 * sp, text);
     }
 }

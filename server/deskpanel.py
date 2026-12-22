@@ -4,8 +4,9 @@
   deskpanel.py          run the service
   deskpanel.py pair     show the address and a one-time code to type on the phone
   deskpanel.py unpair   forget every paired phone
+  deskpanel.py claude-alerts on|off   let Claude Code tell the phone when it is done or needs you
 """
-import asyncio, base64, fcntl, hashlib, hmac, json, os, re, secrets, shutil, signal, socket, ssl, struct, subprocess, sys, time
+import asyncio, base64, fcntl, hashlib, hmac, html, json, os, re, secrets, shutil, signal, socket, ssl, struct, subprocess, sys, time
 import urllib.error, urllib.parse, urllib.request
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -15,6 +16,8 @@ PORT = 8770
 DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "deskpanel"
 CONFIG, CERT, KEY = DIR / "config.json", DIR / "cert.pem", DIR / "key.pem"
 PAIRED, PAIRING = DIR / "paired.json", DIR / "pairing.json"
+UNMUTE = DIR / "unmute.json"  # how to bring notifications back, should we stop in the middle of a focus round
+SOCKET = DIR / "deskpanel.sock"  # where Claude Code's hook reports
 ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no I, L, O, 0 or 1: they look alike
 PAIR_SECONDS, PAIR_TRIES, MAX_CLIENTS = 300, 5, 8
 MAX_ART = 1_000_000
@@ -26,10 +29,10 @@ DEFAULT_CONFIG = {
         {"label": "Terminal", "icon": "terminal", "run": ["x-terminal-emulator"]},
         {"label": "Browser", "icon": "browser", "run": [
             "sh", "-c", 'gtk-launch "$(xdg-settings get default-web-browser)" || exec x-www-browser']},
+        {"label": "Screenshot", "icon": "screenshot", "screenshot": True},
         # not Ctrl+C and Ctrl+V: in a terminal, Ctrl+C would stop the program that runs there
         {"label": "Copy", "icon": "copy", "press": "ctrl+insert"},
         {"label": "Paste", "icon": "paste", "press": "shift+insert"},
-        {"label": "Screenshot", "icon": "screenshot", "screenshot": True},
         {"label": "Power off", "icon": "power", "run": ["systemctl", "poweroff"], "confirm": True},
     ],
     "github_seconds": 120,
@@ -50,10 +53,22 @@ OLD_BUTTONS = [
         {"label": "Claude", "icon": "chat", "run": ["claude-desktop"]},
         {"label": "Usage", "icon": "chart", "open": "claude://claude.ai/settings/usage"},
     ],
+    [
+        {"label": "Claude", "icon": "chat", "run": ["claude-desktop"]},
+        {"label": "Terminal", "icon": "terminal", "run": ["x-terminal-emulator"]},
+        {"label": "Browser", "icon": "browser", "run": [
+            "sh", "-c", 'gtk-launch "$(xdg-settings get default-web-browser)" || exec x-www-browser']},
+        {"label": "Copy", "icon": "copy", "press": "ctrl+insert"},
+        {"label": "Paste", "icon": "paste", "press": "shift+insert"},
+        {"label": "Screenshot", "icon": "screenshot", "screenshot": True},
+        {"label": "Power off", "icon": "power", "run": ["systemctl", "poweroff"], "confirm": True},
+    ],
 ]
 KEYS = {"ctrl": 29, "shift": 42, "insert": 110, "print": 99}  # from linux/input-event-codes.h
 CLAUDE_LOGIN = Path.home() / ".claude" / ".credentials.json"
 CLAUDE_SECONDS = 300
+CLAUDE_SETTINGS = Path.home() / ".claude" / "settings.json"
+MAX_CLIP = 100_000
 
 GITHUB_QUERY = """{
   mine: search(query: "is:open is:pr author:@me archived:false sort:updated-desc", type: ISSUE, first: 8) { nodes { ...pr } }
@@ -204,6 +219,7 @@ class Stats:
         disk = shutil.disk_usage("/")
         return {"cpu": min(100, max(0, round(busy))), "temp": cpu_temp(), "ghz": cpu_ghz(), "down": down, "up": up,
                 "ram": [mem["MemTotal"] - mem["MemAvailable"], mem["MemTotal"]],
+                # version 1.3 of the app stops without it, and then it could not update itself
                 "disk": [disk.used, disk.used + disk.free]}
 
 
@@ -457,9 +473,207 @@ class Keyboard:
             await asyncio.sleep(0.02)
 
 
+def on_desktop(name):
+    return name in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":")
+
+
+def on_wayland():
+    return bool(os.environ.get("WAYLAND_DISPLAY")) or os.environ.get("XDG_SESSION_TYPE") == "wayland"
+
+
+def clipboard_tool():
+    """GNOME lets no background program read a Wayland clipboard, but it shares it with X11 programs."""
+    if on_wayland() and not on_desktop("GNOME") and shutil.which("wl-paste"):
+        return "wl"
+    return "x" if shutil.which("xclip") else None
+
+
+async def read_clipboard():
+    """The copied text, or None: also when a password manager has marked it as secret."""
+    tool = clipboard_tool()
+    if not tool:
+        return None
+    x = ("xclip", "-selection", "clipboard", "-o")
+    ok, kinds = await (run("wl-paste", "--list-types", timeout=1) if tool == "wl" else run(*x, "-t", "TARGETS", timeout=1))
+    if not ok or "passwordmanagerhint" in kinds.lower() or not re.search(r"UTF8_STRING|text/plain", kinds):
+        return None
+    ok, text = await (run("wl-paste", "--no-newline", timeout=1) if tool == "wl"
+                      else run(*x, "-t", "UTF8_STRING", timeout=1))
+    return text if ok and text.strip() and len(text) <= MAX_CLIP else None
+
+
+async def write_clipboard(text):
+    """Fills the selection too, because Shift+Insert pastes that one in some terminals."""
+    wl = clipboard_tool() == "wl"
+    for cmd in ((["wl-copy"], ["wl-copy", "--primary"]) if wl
+                else (["xclip", "-selection", "clipboard"], ["xclip", "-selection", "primary"])):
+        p = await asyncio.create_subprocess_exec(*cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                                 stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            await asyncio.wait_for(p.communicate(text.encode()), 3)
+        except asyncio.TimeoutError:
+            raise ValueError("The clipboard didn't answer") from None
+
+
+def list_folders(path):
+    """The folders in a folder, for choosing a project on the phone. Names only, and nothing hidden."""
+    if not path:
+        places = [str(Path.home())] + [d[0] for d in disks() if d[0] != "/"]
+        return {"path": "", "up": None, "folders": [[p, p] for p in places]}
+    here = Path(path)
+    if not here.is_absolute() or not here.is_dir():
+        raise ValueError("That folder is gone")
+    try:
+        with os.scandir(here) as entries:
+            names = sorted((e.name for e in entries if not e.name.startswith(".") and e.is_dir()), key=str.lower)
+    except OSError:
+        raise ValueError("That folder can't be opened") from None
+    top = path in [p for _, p in list_folders("")["folders"]] or here.parent == here
+    return {"path": path, "up": "" if top else str(here.parent), "folders": [[n, str(here / n)] for n in names[:300]]}
+
+
+def github_page(remote):
+    m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(\.git)?/?$", remote.strip())
+    return f"https://github.com/{m[1]}" if m else None
+
+
+async def lock():
+    _, session = await run("loginctl", "show-user", str(os.getuid()), "-p", "Display", "--value")
+    ok = session.strip() and (await run("loginctl", "lock-session", session.strip()))[0]
+    if not ok and not (await run("xdg-screensaver", "lock"))[0]:
+        raise ValueError("This desktop can't be locked from here")
+
+
+async def screens_off():
+    """Any key or mouse move turns them on again."""
+    if not on_wayland():
+        cmd = ["xset", "dpms", "force", "off"]
+    elif on_desktop("KDE"):
+        cmd = ["kscreen-doctor", "-platform", "wayland", "--dpms", "off"]
+    elif on_desktop("GNOME"):
+        cmd = ["busctl", "--user", "set-property", "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
+               "org.gnome.Mutter.DisplayConfig", "PowerSaveMode", "i", "1"]
+    else:
+        raise ValueError("This desktop can't turn its screens off from here")
+    if not (await run(*cmd))[0]:
+        raise ValueError("The screens could not be turned off")
+
+
+async def mute_notifications():
+    """Whether this desktop's notifications are now quiet. Remembers on disk how they were."""
+    if on_desktop("XFCE"):
+        read = ["xfconf-query", "-c", "xfce4-notifyd", "-p", "/do-not-disturb"]
+        write, quiet, normal = read + ["-n", "-t", "bool", "-s"], "true", "false"
+    elif on_desktop("GNOME") or on_desktop("X-Cinnamon"):
+        key = (["org.gnome.desktop.notifications", "show-banners"] if on_desktop("GNOME")
+               else ["org.cinnamon.desktop.notifications", "display-notifications"])
+        read, write, quiet, normal = ["gsettings", "get"] + key, ["gsettings", "set"] + key, "false", "true"
+    elif shutil.which("dunstctl"):
+        read, write, quiet, normal = ["dunstctl", "is-paused"], ["dunstctl", "set-paused"], "true", "false"
+    else:
+        return False
+    if (await run(*read))[1].strip() == quiet:
+        return True  # the person did that, so leave it when the round ends
+    save(UNMUTE, write + [normal])
+    if (await run(*write, quiet))[0]:
+        return True
+    UNMUTE.unlink()
+    return False
+
+
+async def hold_kde_quiet(seconds):
+    """KDE stays quiet for as long as a program asks it to. This is that program, or None if it didn't work."""
+    try:
+        p = await asyncio.create_subprocess_exec("kde-inhibit", "--notifications", "sleep", str(seconds),
+                                                 stdin=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        return None
+    try:
+        await asyncio.wait_for(p.wait(), 1)
+    except asyncio.TimeoutError:
+        return p  # still holding
+    return None
+
+
+async def unmute_notifications():
+    cmd = load(UNMUTE, None)
+    if cmd and (await run(*cmd))[0]:
+        UNMUTE.unlink()
+
+
+def parse_notice(line):
+    """(app, title, text) of a notification that busctl saw, or None if it is not one to show."""
+    try:
+        m = json.loads(line)
+        data = m["payload"]["data"]
+        if m.get("member") == "Notify":
+            app, title, text, hints = data[0], data[3], data[4], data[6]
+            if "x-canonical-private-synchronous" in hints:
+                return None  # the little window of a volume or brightness key
+        elif m.get("member") == "AddNotification":
+            app, title, text = data[0].split(".")[-1], data[2]["title"]["data"], data[2].get("body", {}).get("data", "")
+        else:
+            return None
+        text = html.unescape(re.sub(r"<[^>]*>", "", text))
+        return (app[:60], title[:150], " ".join(text.split())[:300]) if title or text else None
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return None
+
+
+def claude_event(e):
+    """What to show for an event of Claude Code: (title, text, whether it waits for the person)."""
+    where = os.path.basename(str(e.get("cwd") or "")) or "Claude Code"
+    if e.get("event") == "Stop":
+        return "Claude is done", f"{where}: {e.get('text') or 'finished'}", False
+    if e.get("tool") == "AskUserQuestion":
+        return "Claude has a question", where, True
+    return "Claude needs your OK", f"{where}: {e.get('tool') or 'permission'}", True
+
+
+def report_claude_event():
+    """Runs inside Claude Code as its hook: says nothing and never fails, so it can't get in Claude's way."""
+    try:
+        e = json.load(sys.stdin)
+        text = " ".join(str(e.get("last_assistant_message") or "").split())[:200]
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(2)
+            s.connect(str(SOCKET))
+            s.sendall(json.dumps({"event": e.get("hook_event_name"), "cwd": e.get("cwd"), "tool": e.get("tool_name"),
+                                  "text": text}).encode() + b"\n")
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def set_claude_alerts(on):
+    """Adds or removes DeskPanel's hooks in Claude Code's settings and leaves everything else there alone."""
+    path = CLAUDE_SETTINGS.resolve()
+    settings = load(path, {})
+    if not isinstance(settings, dict) or not isinstance(settings.get("hooks", {}), dict):
+        raise ValueError("unexpected contents")
+    before, hooks = json.dumps(settings), settings.setdefault("hooks", {})
+    command = f"python3 '{Path(__file__).resolve()}' claude-event"
+    for event in list(hooks):
+        hooks[event] = [g for g in hooks[event] if "deskpanel.py" not in json.dumps(g)]
+        if not hooks[event]:
+            del hooks[event]
+    if on:
+        for event, matcher in (("Stop", None), ("PermissionRequest", None), ("PreToolUse", "AskUserQuestion")):
+            group = {"hooks": [{"type": "command", "command": command, "async": True, "timeout": 10}]}
+            hooks.setdefault(event, []).append({"matcher": matcher, **group} if matcher else group)
+    if not hooks:
+        del settings["hooks"]
+    if json.dumps(settings) == before:
+        return
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    backup = path.with_name("settings.json.before-deskpanel")
+    if path.exists() and not backup.exists():
+        shutil.copy2(path, backup)
+    save(path, settings)
+
+
 def screenshot_command():
     """How this desktop takes a picture of a rectangle, to the clipboard: a command, or None for its own Print key."""
-    if "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":"):
+    if on_desktop("GNOME"):
         return None  # its own tool has no command, and refuses to be called by others
     for cmd in (["spectacle", "--region", "--background", "--copy-image"], ["xfce4-screenshooter", "-r", "-c"],
                 ["flameshot", "gui"], ["mate-screenshot", "-a", "-c"], ["gnome-screenshot", "-a", "-c"]):
@@ -484,6 +698,107 @@ class Service:
         self.wake, self.github_at = asyncio.Event(), 0
         self.details, self.outputs, self.keyboard = Details(), [], Keyboard()
         self.claude, self.claude_at = None, 0
+        self.clips, self.notices, self.count = [], [], 0  # newest first, and only in memory
+        self.focus = self.quiet = None  # {"phase", "end", "minutes", "muted"}, and what keeps KDE quiet
+        self.forgotten = None
+        self.projects = [p for p in self.config.get("projects", []) if isinstance(p, str)]
+
+    def tell(self, title, text, stay=False, claude=False):
+        """Lights up every phone."""
+        for writer in self.clients:
+            send(writer, {"alert": title, "text": text, "stay": stay, "claude": claude})
+
+    async def set_focus(self, minutes):
+        if self.focus and self.focus["muted"]:
+            await unmute_notifications()
+        if self.quiet and self.quiet.returncode is None:
+            os.killpg(self.quiet.pid, signal.SIGTERM)
+        self.focus = self.quiet = None
+        if minutes:
+            if on_desktop("KDE"):
+                self.quiet = await hold_kde_quiet(60 * minutes)
+            self.focus = {"phase": "focus", "minutes": minutes, "end": time.time() + 60 * minutes,
+                          "muted": bool(self.quiet) or await mute_notifications()}
+
+    async def check_focus(self):
+        f = self.focus
+        if not f or time.time() < f["end"]:
+            return
+        if f["phase"] == "break":
+            self.focus, title, text = None, "Break is over", "Ready for another round?"
+        else:
+            rest = f["minutes"] // 5
+            await self.set_focus(0)
+            self.focus = {"phase": "break", "minutes": rest, "end": time.time() + 60 * rest, "muted": False}
+            title, text = "Time for a break", f"{f['minutes']} minutes done. Take {rest}."
+        self.tell(title, text)
+        await run("notify-send", "-a", "DeskPanel", title, text)
+
+    async def watch_clipboard(self):
+        while True:
+            await asyncio.sleep(1.5)
+            text = await read_clipboard() if self.clients else None
+            if text and text != self.forgotten and (not self.clips or self.clips[0] != text):
+                self.forgotten = None
+                self.clips = [text] + [c for c in self.clips if c != text][:7]
+
+    async def watch_notices(self):
+        """Listens to the desktop's own notification calls."""
+        while shutil.which("busctl"):
+            p = await asyncio.create_subprocess_exec(
+                "busctl", "--user", "--json=short", "--match=type='method_call',member='Notify',"
+                "interface='org.freedesktop.Notifications'", "--match=type='method_call',member='AddNotification',"
+                "interface='org.gtk.Notifications'", "monitor", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, limit=16_000_000)  # an icon can come along as numbers
+            try:
+                while line := await p.stdout.readline():
+                    self.notice(parse_notice(line))
+            except ValueError:
+                pass  # an even longer one: start again
+            finally:
+                if p.returncode is None:
+                    p.kill()
+            await p.wait()
+            await asyncio.sleep(10)
+
+    def notice(self, n):
+        source = (self.media or {}).get("source", "")
+        if not n or n[0] == "DeskPanel" or n[0].lower() == source.lower():
+            return  # ours, or a player that announces every song
+        if self.notices and self.notices[0]["what"] == n and time.time() - self.notices[0]["at"] < 2:
+            return  # GNOME passes each one on to itself
+        self.count += 1
+        self.notices = [{"id": self.count, "what": n, "at": time.time()}] + self.notices[:19]
+        self.wake.set()
+
+    async def claude_reports(self, reader, writer):
+        try:
+            title, text, stay = claude_event(json.loads(await asyncio.wait_for(reader.readline(), 5)))
+            self.tell(title, text, stay, claude=True)
+        except (OSError, ValueError, AttributeError, asyncio.TimeoutError):
+            pass
+        finally:
+            writer.close()
+
+    def set_projects(self, projects):
+        self.projects = projects
+        save(CONFIG, {**load(CONFIG, DEFAULT_CONFIG), "projects": projects})  # afresh, as the person may have edited it
+
+    async def open_project(self, path, writer):
+        if not Path(path).is_dir():
+            raise ValueError("That folder is gone. Hold its button to remove it")
+        await self.launch(["xdg-open", path], writer=writer)
+        await self.launch(["x-terminal-emulator"], path, writer)
+        page = github_page((await run("git", "-C", path, "remote", "get-url", "origin"))[1])
+        if page:
+            await self.launch(["xdg-open", page], writer=writer)
+
+    def tools_now(self):
+        f = self.focus
+        return {"focus": f and {"phase": f["phase"], "muted": f["muted"], "left": max(0, round(f["end"] - time.time()))},
+                "clips": [[clip_id(c), " ".join(c[:300].split())[:120]] for c in self.clips],
+                "clipboard": clipboard_tool() is not None,
+                "projects": [[os.path.basename(p) or p, p] for p in self.projects]}
 
     async def refresh_github(self):
         try:
@@ -513,6 +828,7 @@ class Service:
     async def broadcast(self):
         """Reads the computer only while a phone is watching."""
         while True:
+            await self.check_focus()
             if self.clients:
                 now = time.monotonic()
                 if not self.github_at or now - self.github_at > max(30, self.config.get("github_seconds", 120)):
@@ -522,7 +838,8 @@ class Service:
                     self.claude_at = now + CLAUDE_SECONDS
                     self.spawn(self.refresh_claude())
                 pages = {c[2] for c in self.clients.values()}
-                self.media, volume = await asyncio.gather(read_media(), read_volume())
+                self.media, volume, (heard, mic) = await asyncio.gather(
+                    read_media(), read_volume(), run("pactl", "get-source-mute", "@DEFAULT_SOURCE@"))
                 self.outputs = await read_outputs() if "music" in pages else []
                 if self.media:
                     # some players reuse one file name for every cover, so the title counts too
@@ -534,6 +851,9 @@ class Service:
                     self.media["art"] = self.art_id if self.art else ""
                 state = {"host": socket.gethostname(), "pc": self.stats.read(), "media": self.media,
                          "volume": volume, "github": self.github, "app": self.app,
+                         "mic": not mic.strip().endswith("no") if heard else None, "tools": self.tools_now(),
+                         "notices": [[n["id"], *n["what"], time.strftime("%H:%M", time.localtime(n["at"]))]
+                                     for n in self.notices],
                          "claude": self.claude_now(), "outputs": self.outputs,
                          "more": self.details.read() if "computer" in pages else None,
                          "keys": [{"label": k, "icon": b.get("icon", ""), "confirm": bool(b.get("confirm"))}
@@ -588,9 +908,35 @@ class Service:
             await run("playerctl", "-p", self.media["player"], "position", str(value))
         elif do == "output" and value in [o[0] for o in self.outputs]:
             await run("pactl", "set-default-sink", value)
-        elif do == "page" and value in ("github", "claude", "home", "computer", "music"):
+        elif do == "page" and value in ("github", "claude", "home", "computer", "music", "phone", "tools", "notices"):
             if writer in self.clients:
                 self.clients[writer][2] = value
+        elif do == "mic":
+            await run("pactl", "set-source-mute", "@DEFAULT_SOURCE@", "toggle")
+        elif do == "lock":
+            await lock()
+        elif do == "screens":
+            await screens_off()
+        elif do == "focus" and type(value) is int and value in (0, 25, 50):
+            await self.set_focus(value)
+        elif do == "clip" and value in (ids := [clip_id(c) for c in self.clips]):
+            await write_clipboard(self.clips[ids.index(value)])
+            await self.keyboard.press("shift+insert")
+        elif do == "forget-clips":
+            # it is still in the clipboard, and KDE would even put it back there
+            self.forgotten, self.clips = (self.clips or [self.forgotten])[0], []
+        elif do == "forget-notices":
+            self.notices = []
+        elif do == "folders" and isinstance(value, str):
+            send(writer, {"folders": await asyncio.to_thread(list_folders, value)})
+        elif do == "project-add" and isinstance(value, str) and value not in self.projects:
+            if not Path(value).is_absolute() or not Path(value).is_dir():
+                raise ValueError("That folder is gone")
+            self.set_projects(self.projects + [value])
+        elif do == "project-remove" and value in self.projects:
+            self.set_projects([p for p in self.projects if p != value])
+        elif do == "project" and value in self.projects:
+            await self.open_project(value, writer)
         elif do == "claude" and value in ("open", "new"):
             await self.launch(["claude-desktop"] if value == "open" else ["xdg-open", "claude://claude.ai/new"], writer=writer)
         elif do in ("button", "confirmed") and isinstance(value, str) and value in self.buttons:
@@ -655,6 +1001,10 @@ class Service:
             writer.close()
 
 
+def clip_id(text):
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
 def send(writer, msg):
     writer.write(json.dumps(msg).encode() + b"\n")
 
@@ -671,6 +1021,12 @@ async def serve():
     server = await asyncio.start_server(service.client, "0.0.0.0", PORT, ssl=tls(), limit=4096)
     print(f"DeskPanel is listening on port {PORT}", flush=True)
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, server.close)
+    await unmute_notifications()  # should we have stopped in the middle of a focus round
+    SOCKET.unlink(missing_ok=True)
+    hook = await asyncio.start_unix_server(service.claude_reports, SOCKET)
+    SOCKET.chmod(0o600)
+    service.spawn(service.watch_clipboard())
+    service.spawn(service.watch_notices())
     loop = asyncio.ensure_future(service.broadcast())
     try:
         # broadcast() only ends by failing: let that stop the service, so systemd restarts it
@@ -679,6 +1035,7 @@ async def serve():
             loop.result()
     except asyncio.CancelledError:
         pass
+    await service.set_focus(0)  # a restart must not leave notifications muted
 
 
 def lan_address():
@@ -692,8 +1049,15 @@ def lan_address():
 
 def main():
     command = sys.argv[1] if len(sys.argv) > 1 else "serve"
-    if command not in ("serve", "pair", "unpair"):
+    if command == "claude-event":
+        return report_claude_event()
+    if command not in ("serve", "pair", "unpair", "claude-alerts"):
         sys.exit(__doc__)
+    if command == "claude-alerts":
+        try:
+            return set_claude_alerts(sys.argv[2:] != ["off"])
+        except (OSError, ValueError) as e:
+            sys.exit(f"{CLAUDE_SETTINGS} was left as it is: {e}")
     setup()
     if command == "pair":
         code = new_code()

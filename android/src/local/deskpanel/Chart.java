@@ -4,16 +4,19 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Typeface;
 import android.util.AttributeSet;
 import android.view.View;
 
-/** The last minute and a half of one or two values. */
+/** The last 61 readings of one or two values, with the value of the top line and the age of the left edge. */
 public final class Chart extends View {
     private static final int LENGTH = 61;
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG), fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private long[][] values;
     private int[] colors;
+    private final Paint words = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private String unit, since;
     private int grid, count;
     private long least;
 
@@ -23,12 +26,22 @@ public final class Chart extends View {
         line.setStrokeJoin(Paint.Join.ROUND);
     }
 
-    /** The top of the chart is the highest value shown, but never less than this. */
-    void setUp(int grid, long least, int... colors) {
+    /** The top of the chart is the highest value shown, but never less than this. Without a unit it counts bytes per second. */
+    void setUp(int grid, int dim, long least, String unit, String since, int... colors) {
+        words.setColor(dim);
+        words.setTextSize(12 * getResources().getDisplayMetrics().scaledDensity);
+        words.setTypeface(Typeface.create("sans-serif-condensed", Typeface.NORMAL));
+        this.unit = unit;
+        this.since = since;
         this.grid = grid;
         this.least = least;
         this.colors = colors;
         values = new long[colors.length][LENGTH];
+    }
+
+    void color(int color) {
+        colors[0] = color;
+        invalidate();
     }
 
     void add(long... now) {
@@ -37,8 +50,18 @@ public final class Chart extends View {
             values[i][LENGTH - 1] = now[i];
         }
         count = Math.min(count + 1, LENGTH);
+        setContentDescription(getTag() + ", " + since + ": " + label(values[0][LENGTH - count]) + ", " + label(now[0]));
         invalidate();
     }
+
+    /** Small words on a dark patch, readable over the line. */
+    private void note(Canvas canvas, String s, float left, float top, float dp) {
+        fill.setColor(0xFF1F2126);
+        canvas.drawRoundRect(left, top, left + words.measureText(s) + 6 * dp, top + words.descent() - words.ascent(), 3 * dp, 3 * dp, fill);
+        canvas.drawText(s, left + 3 * dp, top - words.ascent(), words);
+    }
+
+    private String label(long value) { return unit == null ? MainActivity.rate(value) : value + unit; }
 
     @Override protected void onDraw(Canvas canvas) {
         if (values == null) return;
@@ -64,5 +87,8 @@ public final class Chart extends View {
             fill.setColor(colors[i] & 0xFFFFFF | 0x2A000000);
             canvas.drawPath(path, fill);
         }
+        String most = label(top);
+        note(canvas, most, width - words.measureText(most) - 6 * dp, 2 * dp, dp);
+        note(canvas, since, 0, height - 2 * dp - words.descent() + words.ascent(), dp);
     }
 }

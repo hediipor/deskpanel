@@ -1,20 +1,31 @@
 package local.deskpanel;
 
 import android.app.Activity;
+import android.app.ActivityManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Outline;
+import android.graphics.Typeface;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.net.Uri;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
+import android.os.BatteryManager;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
+import android.os.StatFs;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.Base64;
@@ -25,6 +36,7 @@ import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -35,13 +47,16 @@ import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FileReader;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.Locale;
 
 public final class MainActivity extends Activity implements Link.Listener {
@@ -50,15 +65,26 @@ public final class MainActivity extends Activity implements Link.Listener {
     private boolean pairing, visible, playing, dragging, seeking;
     private long volumeTouched;
     private String ownApk = "", offeredApk = "";
-    private String shownButtons = "", shownGithub = "", shownOutputs = "", artId = "", shownArt;
+    private String shownButtons = "", shownGithub = "", shownOutputs = "", shownTools = "", shownNotices = "", artId = "", shownArt;
     private Bitmap art;
     private int position, length;
     private long positionAt;
     private final Handler handler = new Handler();
-    private static final String[] PAGES = {"github", "claude", "home", "computer", "music"};
+    private static final String[] PAGES = {"github", "notices", "claude", "home", "tools", "computer", "music", "phone"};
+    private static final int[] PAGE_NAMES = {R.string.github, R.string.notifications, R.string.claude, R.string.home,
+            R.string.tools, R.string.computer, R.string.music, R.string.phone};
+    private static final int[] PAGE_ICONS = {R.drawable.ic_branch, R.drawable.ic_bell, R.drawable.ic_chat, R.drawable.ic_home,
+            R.drawable.ic_tools, R.drawable.ic_computer, R.drawable.ic_music, R.drawable.ic_phone};
     private Pager pager;
     private View[] players; // Home and Music show the same things under the same ids
-    private Button sure; // waits for a confirming tap
+    private final Vitals phone = new Vitals();
+    private long[] phoneTimes; // processor time of the phone at the last look
+    private long heatAt;
+    private File heatFile; // the processor's own thermometer, if this phone lets apps read it
+    private String pickedFolder = "";
+    private int seenNotice = -1;
+    private boolean focusing;
+    private TextView sure; // waits for a confirming tap
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -69,11 +95,11 @@ public final class MainActivity extends Activity implements Link.Listener {
         pager = (Pager) findViewById(R.id.pager);
         pager.listener = new Pager.Listener() {
             @Override public void onPage(int page) {
-                showDots();
+                showTabs();
                 act("page", PAGES[page]);
             }
         };
-        showDots();
+        setUpTabs();
         players = new View[]{findViewById(R.id.home), findViewById(R.id.music)};
         for (View player : players) setUpPlayer(player);
         ((SeekBar) players[1].findViewById(R.id.progress)).setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -88,17 +114,19 @@ public final class MainActivity extends Activity implements Link.Listener {
                 act("seek", position);
             }
         });
-        int track = getColorNow(R.color.track);
-        ((Chart) findViewById(R.id.cpu_chart)).setUp(track, 100, getColorNow(R.color.cpu));
-        ((Chart) findViewById(R.id.net_chart)).setUp(track, 100000, getColorNow(R.color.temp), getColorNow(R.color.net_up));
+        int track = getColorNow(R.color.track), dim = getColorNow(R.color.dim);
+        String now = getString(R.string.seconds_ago);
+        ((Chart) findViewById(R.id.cpu_chart)).setUp(track, dim, 100, "%", now, getColorNow(R.color.cpu));
+        ((Chart) findViewById(R.id.net_chart)).setUp(track, dim, 100000, null, now, getColorNow(R.color.text), getColorNow(R.color.net_up));
         gauge(R.id.session, R.color.clay);
-        gauge(R.id.week, R.color.ram);
+        gauge(R.id.week, R.color.clay);
         claudeKey(R.id.open_claude, "open");
         claudeKey(R.id.new_chat, "new");
         gauge(R.id.cpu, R.color.cpu);
         gauge(R.id.ram, R.color.ram);
-        gauge(R.id.disk, R.color.disk);
-        gauge(R.id.temp, R.color.temp);
+        ((Chart) findViewById(R.id.heat_chart)).setUp(track, dim, 50, " °C", getString(R.string.hour_ago), getColorNow(R.color.good));
+        heatFile = thermometer();
+        setUpTools();
         showArt("");
         try {
             ownApk = sha256(read(new File(getPackageCodePath())));
@@ -109,11 +137,13 @@ public final class MainActivity extends Activity implements Link.Listener {
             @Override public void onClick(View v) {
                 text(R.id.update, getString(R.string.updating));
                 act("apk", null);
+                handler.removeCallbacks(noUpdate);
+                handler.postDelayed(noUpdate, 20000);
             }
         });
         findViewById(R.id.clock).setOnLongClickListener(new View.OnLongClickListener() {
             @Override public boolean onLongClick(View v) {
-                showPairing(R.string.pair_help);
+                showPairing(R.string.pair_help, false);
                 return true;
             }
         });
@@ -128,13 +158,17 @@ public final class MainActivity extends Activity implements Link.Listener {
     @Override protected void onStart() {
         super.onStart();
         visible = true;
+        registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)); // also tells the present state at once
+        lookInside.run();
         if (pairing) return;
         if (saved.contains("token")) showPanel();
-        else showPairing(R.string.pair_help);
+        else showPairing(R.string.pair_help, false);
     }
 
     @Override protected void onStop() {
         visible = false;
+        unregisterReceiver(battery);
+        handler.removeCallbacks(lookInside);
         disconnect();
         super.onStop();
     }
@@ -146,6 +180,8 @@ public final class MainActivity extends Activity implements Link.Listener {
 
     @Override public void onBackPressed() {
         if (pairing && saved.contains("token")) showPanel();
+        else if (isShown(R.id.alert)) hideAlert.run();
+        else if (isShown(R.id.picker)) show(R.id.picker, false);
         else if (!pairing && pager.page() != Pager.HOME) pager.go(Pager.HOME);
         else super.onBackPressed();
     }
@@ -158,17 +194,24 @@ public final class MainActivity extends Activity implements Link.Listener {
 
     // --- pairing ---------------------------------------------------------------------------------
 
-    private void showPairing(int message) {
+    private void showPairing(int message, boolean wrong) {
         pairing = true;
         disconnect();
-        text(R.id.pair_status, getString(message));
+        pairStatus(getString(message), wrong);
         ((EditText) findViewById(R.id.address)).setText(saved.getString("address", ""));
         ((EditText) findViewById(R.id.code)).setText("");
         show(R.id.pair_screen, true);
+        show(R.id.picker, false);
+        hideAlert.run();
         show(R.id.panel, false);
         show(R.id.banner, false);
         show(R.id.cancel, saved.contains("token"));
         fullScreen();
+    }
+
+    private void pairStatus(String s, boolean wrong) {
+        text(R.id.pair_status, s);
+        ((TextView) findViewById(R.id.pair_status)).setTextColor(getColorNow(wrong ? R.color.bad : R.color.dim));
     }
 
     private void showPanel() {
@@ -194,11 +237,11 @@ public final class MainActivity extends Activity implements Link.Listener {
         String code = ((EditText) findViewById(R.id.code)).getText().toString()
                 .replaceAll("[^A-Za-z0-9]", "").toUpperCase(Locale.ROOT);
         if (address.isEmpty() || code.length() != 10) {
-            text(R.id.pair_status, getString(R.string.fill_both));
+            pairStatus(getString(R.string.fill_both), true);
             return;
         }
         findViewById(R.id.pair).setEnabled(false);
-        text(R.id.pair_status, getString(R.string.pairing));
+        pairStatus(getString(R.string.pairing), false);
         Link.pair(address, code, new Link.PairListener() {
             @Override public void onPaired(String token, String fingerprint) {
                 findViewById(R.id.pair).setEnabled(true);
@@ -208,7 +251,7 @@ public final class MainActivity extends Activity implements Link.Listener {
             }
             @Override public void onFailed(int reason, String fromComputer) {
                 findViewById(R.id.pair).setEnabled(true);
-                text(R.id.pair_status, fromComputer != null ? fromComputer : getString(reason));
+                pairStatus(fromComputer != null ? fromComputer : getString(reason), true);
             }
         });
     }
@@ -222,24 +265,35 @@ public final class MainActivity extends Activity implements Link.Listener {
     }
 
     private void act(String what, Object value) {
+        if (findViewById(R.id.panel).getAlpha() < 1) { // not connected: say so, except for a page change nobody asked to send
+            if (!what.equals("page")) banner(getString(R.string.not_sent), true);
+            return;
+        }
         if (link != null) link.act(what, value);
     }
 
     @Override public void onDown() {
         handler.removeCallbacks(hideBanner);
         handler.removeCallbacks(tick);
-        text(R.id.banner, getString(R.string.reconnecting));
-        show(R.id.banner, true);
+        banner(getString(R.string.reconnecting), true);
         findViewById(R.id.panel).setAlpha(0.4f); // what is shown is old now
     }
 
     @Override public void onRefused(int reason) {
-        showPairing(reason);
+        showPairing(reason, true);
     }
 
     @Override public void onMessage(JSONObject m) {
         if (m.has("note")) {
-            notice(m.optString("note"));
+            notice(m.optString("note"), true);
+            return;
+        }
+        if (m.has("alert")) {
+            showAlert(m.optString("alert"), m.optString("text"), m.optBoolean("stay"), m.optBoolean("claude"));
+            return;
+        }
+        if (m.has("folders")) {
+            showFolders(m.optJSONObject("folders"));
             return;
         }
         if (m.has("data")) {
@@ -266,23 +320,63 @@ public final class MainActivity extends Activity implements Link.Listener {
         showClaude(m.optJSONObject("claude"));
         showMore(m.optJSONObject("more"), m.optJSONObject("pc"));
         showOutputs(m.optJSONArray("outputs"));
+        showTools(m.optJSONObject("tools"));
+        showNotices(m.optJSONArray("notices"));
+        boolean off = m.optBoolean("mic");
+        key(R.id.mic, off ? getColorNow(R.color.bad) : getColorNow(R.color.key), off ? R.drawable.ic_mic_off : R.drawable.ic_mic);
+        text(R.id.mic, getString(off ? R.string.mic_off : R.string.mic));
+        enable(findViewById(R.id.mic), !m.isNull("mic"));
     }
 
     // --- pages ---------------------------------------------------------------------------------------
 
-    public void toComputer(View v) { pager.go(3); }
+    public void toComputer(View v) { go("computer"); }
 
-    public void toMusic(View v) { pager.go(4); }
+    public void toMusic(View v) { go("music"); }
 
-    private void showDots() {
-        LinearLayout dots = (LinearLayout) findViewById(R.id.dots);
-        for (int i = 0; i < dots.getChildCount(); i++) {
-            View dot = dots.getChildAt(i);
-            boolean here = i == pager.page();
-            dot.setAlpha(here ? 1 : 0.35f);
-            dot.getLayoutParams().width = dp(here ? 18 : 6);
-            dot.requestLayout();
+    public void toPhone(View v) { go("phone"); }
+
+    private void go(String page) { pager.go(Arrays.asList(PAGES).indexOf(page)); }
+
+    private boolean isShown(int id) { return findViewById(id).getVisibility() == View.VISIBLE; }
+
+    private void setUpTabs() {
+        LinearLayout tabs = (LinearLayout) findViewById(R.id.tabs);
+        for (int i = 0; i < PAGES.length; i++) {
+            final int page = i;
+            TextView name = line("", 13, R.color.ground);
+            name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            name.setGravity(Gravity.CENTER);
+            FrameLayout tab = new FrameLayout(this);
+            tab.setContentDescription(getString(PAGE_NAMES[i]));
+            tab.addView(name, new FrameLayout.LayoutParams(-2, dp(24), Gravity.CENTER));
+            tab.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { pager.go(page); }
+            });
+            tabs.addView(tab, new LinearLayout.LayoutParams(0, -1, 1));
         }
+        showTabs();
+    }
+
+    /** The open page shows its name, the others only their icon. */
+    private void showTabs() {
+        LinearLayout tabs = (LinearLayout) findViewById(R.id.tabs);
+        for (int i = 0; i < PAGES.length; i++) {
+            boolean here = i == pager.page();
+            FrameLayout tab = (FrameLayout) tabs.getChildAt(i);
+            tab.setSelected(here);
+            ((LinearLayout.LayoutParams) tab.getLayoutParams()).weight = here ? 2.2f : 1; // "Notifications" is long
+            TextView name = (TextView) tab.getChildAt(0);
+            name.setText(here ? getString(PAGE_NAMES[i]) : "");
+            name.setBackgroundResource(here ? R.drawable.tab_here : 0);
+            name.setPadding(dp(here ? 10 : 0), 0, dp(here ? 10 : 0), 0);
+            name.setCompoundDrawablePadding(dp(here ? 5 : 0));
+            Drawable icon = getDrawable(PAGE_ICONS[i]).mutate();
+            icon.setTint(getColorNow(here ? R.color.ground : R.color.dim));
+            icon.setBounds(0, 0, dp(18), dp(18));
+            name.setCompoundDrawables(icon, null, null, null);
+        }
+        tabs.requestLayout();
     }
 
     private void setUpPlayer(final View player) {
@@ -317,9 +411,17 @@ public final class MainActivity extends Activity implements Link.Listener {
         });
     }
 
-    private void notice(String s) {
+    /** Amber only when something went wrong. */
+    private void banner(String s, boolean trouble) {
         text(R.id.banner, s);
+        TextView banner = (TextView) findViewById(R.id.banner);
+        banner.setBackgroundColor(getColorNow(trouble ? R.color.warn : R.color.note));
+        banner.setTextColor(getColorNow(trouble ? R.color.clay_ink : R.color.text));
         show(R.id.banner, true);
+    }
+
+    private void notice(String s, boolean trouble) {
+        banner(s, trouble);
         handler.removeCallbacks(hideBanner);
         handler.postDelayed(hideBanner, 4000);
     }
@@ -334,11 +436,21 @@ public final class MainActivity extends Activity implements Link.Listener {
         offeredApk = apk;
         boolean on = !apk.isEmpty() && !ownApk.isEmpty() && !apk.equals(ownApk);
         show(R.id.update, on);
-        show(R.id.net, !on); // there is room for one of them
+        show(R.id.net, !on); // there is no room for all of them
+        show(R.id.date, !on);
     }
+
+    /** A request made while the connection drops is lost, so the button must not wait for ever. */
+    private final Runnable noUpdate = new Runnable() {
+        @Override public void run() {
+            text(R.id.update, getString(R.string.update));
+            notice(getString(R.string.update_failed), true);
+        }
+    };
 
     /** Hands the app that the computer sent to Android's installer, which checks who signed it and asks the person. */
     private void install(String base64) {
+        handler.removeCallbacks(noUpdate);
         text(R.id.update, getString(R.string.update));
         try {
             byte[] apk = Base64.decode(base64, Base64.DEFAULT);
@@ -352,7 +464,7 @@ public final class MainActivity extends Activity implements Link.Listener {
                     .setDataAndType(Uri.fromFile(file), "application/vnd.android.package-archive")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         } catch (IOException | GeneralSecurityException | RuntimeException e) {
-            notice(getString(R.string.update_failed));
+            notice(getString(R.string.update_failed), true);
         }
     }
 
@@ -376,15 +488,13 @@ public final class MainActivity extends Activity implements Link.Listener {
         int cpu = pc.optInt("cpu"), temp = pc.optInt("temp");
         gaugeOf(R.id.cpu).set(cpu, String.valueOf(cpu), "%", pc.isNull("ghz") ? "" : pc.optDouble("ghz") + " GHz");
         double[] ram = used(pc.optJSONArray("ram"), 1L << 30); // memory is sold in powers of two
-        gaugeOf(R.id.ram).set((int) ram[2], number(ram[0]), "GB", number(ram[0]) + " / " + Math.round(ram[1]) + " GB");
-        double[] disk = used(pc.optJSONArray("disk"), 1000000000L); // disks aren't
-        gaugeOf(R.id.disk).set((int) disk[2], String.valueOf((int) disk[2]), "%",
-                Math.round(disk[0]) + " / " + Math.round(disk[1]) + " GB");
+        gaugeOf(R.id.ram).set((int) ram[2], String.valueOf((int) ram[2]), "%", number(ram[0]) + " / " + Math.round(ram[1]) + " GB");
         show(R.id.temp, !pc.isNull("temp"));
+        gauge(R.id.temp, temp >= 80 ? R.color.bad : temp >= 60 ? R.color.warn : R.color.good);
         gaugeOf(R.id.temp).set(temp, String.valueOf(temp), "°C",
                 getString(temp >= 80 ? R.string.hot : temp >= 60 ? R.string.warm : R.string.cool));
         String down = "↓ " + rate(pc.optLong("down")), up = "↑ " + rate(pc.optLong("up"));
-        text(R.id.net, down + "   " + up);
+        if (!focusing) text(R.id.net, down + "   " + up);
         // the charts also grow while another page is open, so there is something to see on arrival
         text(R.id.cpu_now, cpu + "%");
         text(R.id.cpu_detail, (pc.isNull("ghz") ? "" : pc.optDouble("ghz") + " GHz  ") + (pc.isNull("temp") ? "" : temp + " °C"));
@@ -392,6 +502,360 @@ public final class MainActivity extends Activity implements Link.Listener {
         text(R.id.up, up);
         ((Chart) findViewById(R.id.cpu_chart)).add(cpu);
         ((Chart) findViewById(R.id.net_chart)).add(pc.optLong("down"), pc.optLong("up"));
+    }
+
+    // --- tools, notifications and alerts ----------------------------------------------------------------
+
+    private void setUpTools() {
+        tap(R.id.clock, new Runnable() { @Override public void run() { go("tools"); } });
+        tap(R.id.banner, new Runnable() { @Override public void run() { if (link != null) go("notices"); } });
+        tap(R.id.alert_close, hideAlert);
+        tap(R.id.alert_open, new Runnable() {
+            @Override public void run() {
+                hideAlert.run();
+                act("claude", "open");
+            }
+        });
+        tap(R.id.pair_again, new Runnable() { @Override public void run() { showPairing(R.string.pair_help, false); } });
+        tap(R.id.focus_short, "focus", 25);
+        tap(R.id.focus_long, "focus", 50);
+        tap(R.id.focus_stop, "focus", 0);
+        tap(R.id.mic, "mic", null);
+        tap(R.id.lock, "lock", null);
+        tap(R.id.screens, "screens", null);
+        clear(R.id.clips_clear, "forget-clips");
+        clear(R.id.notices_clear, "forget-notices");
+        tap(R.id.project_add, "folders", "");
+        tap(R.id.picker_cancel, new Runnable() { @Override public void run() { show(R.id.picker, false); } });
+        tap(R.id.picker_add, new Runnable() {
+            @Override public void run() {
+                act("project-add", pickedFolder);
+                show(R.id.picker, false);
+                notice(getString(R.string.project_added), false);
+            }
+        });
+        int clay = getColorNow(R.color.clay), plain = getColorNow(R.color.key);
+        for (int id : new int[]{R.id.focus_short, R.id.focus_long, R.id.picker_add}) key(id, clay, 0);
+        for (int id : new int[]{R.id.focus_stop, R.id.picker_cancel}) key(id, plain, 0);
+        key(R.id.mic, plain, R.drawable.ic_mic);
+        key(R.id.lock, plain, R.drawable.ic_lock);
+        key(R.id.screens, plain, R.drawable.ic_screen_off);
+    }
+
+    private void tap(int id, final Runnable what) {
+        findViewById(id).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { what.run(); }
+        });
+    }
+
+    private void tap(int id, final String what, final Object value) {
+        tap(id, new Runnable() { @Override public void run() { act(what, value); } });
+    }
+
+    /** Empties a list for good, so it wants a second tap. */
+    private void clear(int id, final String what) {
+        final TextView t = (TextView) findViewById(id);
+        tap(id, new Runnable() {
+            @Override public void run() {
+                boolean second = sure == t;
+                forget.run();
+                if (second) {
+                    act(what, null);
+                    return;
+                }
+                ask(t, R.string.tap_again);
+                t.setTextColor(getColorNow(R.color.bad));
+            }
+        });
+    }
+
+    private void key(int id, int tint, int icon) {
+        Button b = (Button) findViewById(id);
+        if (Integer.valueOf(icon).equals(b.getTag()) && icon != 0) return; // unchanged since the last message
+        b.setTag(icon);
+        b.setBackground(glass(tint));
+        b.setStateListAnimator(null);
+        b.setPadding(dp(4), dp(icon == 0 ? 0 : 7), dp(4), dp(2));
+        b.setCompoundDrawablesWithIntrinsicBounds(0, icon, 0, 0);
+    }
+
+    private void showTools(JSONObject tools) {
+        if (tools == null) return;
+        JSONObject focus = tools.optJSONObject("focus");
+        boolean resting = focus != null && focus.optString("phase").equals("break");
+        focusing = focus != null;
+        int left = focus == null ? 0 : focus.optInt("left");
+        String minutes = left >= 60 ? (left + 59) / 60 + " min" : left + " s";
+        text(R.id.focus_left, focus == null ? getString(R.string.pick_length) : minutes);
+        ((TextView) findViewById(R.id.focus_left)).setTextSize(focus == null ? 16 : 44);
+        text(R.id.focus_note, focus == null ? "" : getString(resting ? R.string.on_break
+                : focus.optBoolean("muted") ? R.string.muted : R.string.not_muted));
+        if (focus != null) text(R.id.net, getString(resting ? R.string.on_break : R.string.focus) + ", " + minutes);
+        show(R.id.focus_short, focus == null);
+        show(R.id.focus_long, focus == null);
+        show(R.id.focus_stop, focus != null);
+
+        JSONArray projects = tools.optJSONArray("projects"), clips = tools.optJSONArray("clips");
+        String now = projects + " " + clips + tools.optBoolean("clipboard");
+        if (shownTools.equals(now)) return;
+        shownTools = now;
+        LinearLayout list = (LinearLayout) findViewById(R.id.projects), row = null;
+        list.removeAllViews();
+        if (projects.length() == 0) list.addView(line(getString(R.string.no_projects), 13, R.color.dim));
+        for (int i = 0; i < projects.length(); i++) {
+            if (i % 2 == 0) {
+                row = new LinearLayout(this);
+                LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, dp(44));
+                size.bottomMargin = dp(6);
+                list.addView(row, size);
+            }
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -1, 1);
+            if (i % 2 > 0) size.leftMargin = dp(6);
+            row.addView(project(projects.optJSONArray(i).optString(0), projects.optJSONArray(i).optString(1)), size);
+        }
+        if (projects.length() % 2 > 0) row.addView(new View(this), new LinearLayout.LayoutParams(0, -1, 1));
+
+        list = (LinearLayout) findViewById(R.id.clips);
+        list.removeAllViews();
+        show(R.id.clips_clear, clips.length() > 0);
+        if (clips.length() == 0) {
+            list.addView(line(getString(tools.optBoolean("clipboard") ? R.string.no_clips : R.string.no_clip_tool), 13, R.color.dim));
+        }
+        for (int i = 0; i < clips.length(); i++) {
+            final String id = clips.optJSONArray(i).optString(0);
+            list.addView(entry(clips.optJSONArray(i).optString(1), new Runnable() {
+                @Override public void run() { act("clip", id); }
+            }));
+        }
+    }
+
+    private View project(String name, final String path) {
+        final Button b = new Button(this);
+        b.setText(name);
+        b.setAllCaps(false);
+        b.setTextSize(14);
+        b.setSingleLine(true);
+        b.setEllipsize(TextUtils.TruncateAt.END);
+        b.setTextColor(getColorNow(R.color.text));
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(dp(8), 0, dp(8), 0);
+        b.setBackground(glass(getColorNow(R.color.key)));
+        b.setStateListAnimator(null);
+        b.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean remove = sure == b;
+                forget.run();
+                act(remove ? "project-remove" : "project", path);
+            }
+        });
+        b.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override public boolean onLongClick(View v) {
+                ask(b, R.string.tap_remove);
+                return true;
+            }
+        });
+        return b;
+    }
+
+    /** One line in a list that does something when it is tapped. */
+    private View entry(String s, final Runnable what) {
+        TextView t = line(s, 14, R.color.text);
+        t.setGravity(Gravity.CENTER_VERTICAL);
+        t.setMinimumHeight(dp(42));
+        android.util.TypedValue ripple = new android.util.TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
+        t.setBackgroundResource(ripple.resourceId);
+        t.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { what.run(); }
+        });
+        return t;
+    }
+
+    /** The computer's folders, one level at a time. */
+    private void showFolders(JSONObject at) {
+        if (at == null) return;
+        pickedFolder = at.optString("path");
+        text(R.id.picker_path, pickedFolder.isEmpty() ? getString(R.string.places) : pickedFolder);
+        enable(findViewById(R.id.picker_add), !pickedFolder.isEmpty());
+        LinearLayout list = (LinearLayout) findViewById(R.id.picker_list);
+        list.removeAllViews();
+        if (!at.isNull("up")) list.addView(folder("←  " + getString(R.string.folder_up), at.optString("up")));
+        JSONArray folders = at.optJSONArray("folders");
+        for (int i = 0; i < folders.length(); i++) {
+            list.addView(folder(folders.optJSONArray(i).optString(0), folders.optJSONArray(i).optString(1)));
+        }
+        if (folders.length() == 0) list.addView(line(getString(R.string.no_folders), 14, R.color.dim));
+        ((View) list.getParent()).scrollTo(0, 0);
+        show(R.id.picker, true);
+    }
+
+    private View folder(String name, final String path) {
+        return entry(name, new Runnable() { @Override public void run() { act("folders", path); } });
+    }
+
+    private void showNotices(JSONArray notices) {
+        if (notices == null) return;
+        int newest = notices.length() == 0 ? 0 : notices.optJSONArray(0).optInt(0);
+        if (seenNotice >= 0 && newest > seenNotice && !focusing && !PAGES[pager.page()].equals("notices")) {
+            notice(notices.optJSONArray(0).optString(1) + ": " + notices.optJSONArray(0).optString(2), false);
+        }
+        seenNotice = newest;
+        if (shownNotices.equals(notices.toString())) return;
+        shownNotices = notices.toString();
+        LinearLayout list = (LinearLayout) findViewById(R.id.notice_list);
+        list.removeAllViews();
+        show(R.id.notices_clear, notices.length() > 0);
+        if (notices.length() == 0) list.addView(line(getString(R.string.no_notices), 14, R.color.dim));
+        for (int i = 0; i < notices.length(); i++) {
+            JSONArray n = notices.optJSONArray(i); // id, program, title, text, time
+            list.addView(line(n.optString(4) + "  " + n.optString(1), 13, R.color.dim));
+            list.addView(line(n.optString(2), 15, R.color.text));
+            TextView body = line(n.optString(3), 13, R.color.dim);
+            body.setSingleLine(false);
+            body.setMaxLines(3);
+            body.setPadding(0, 0, 0, dp(9));
+            list.addView(body);
+        }
+    }
+
+    /** Fills the screen, so it is seen from the corner of an eye. */
+    private void showAlert(String title, String s, boolean stay, boolean claude) {
+        if (pairing) return;
+        text(R.id.alert_title, title);
+        text(R.id.alert_text, s);
+        show(R.id.alert_open, claude);
+        show(R.id.alert, true);
+        handler.removeCallbacks(hideAlert);
+        if (!stay) handler.postDelayed(hideAlert, 10000);
+        try {
+            final ToneGenerator tone = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80);
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP2);
+            handler.postDelayed(new Runnable() { @Override public void run() { tone.release(); } }, 1000);
+        } catch (RuntimeException e) {
+            // no free sound channel: the screen says it too
+        }
+    }
+
+    private final Runnable hideAlert = new Runnable() {
+        @Override public void run() {
+            handler.removeCallbacks(this);
+            show(R.id.alert, false);
+        }
+    };
+
+    // --- the phone itself ----------------------------------------------------------------------------
+
+    private final BroadcastReceiver battery = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent i) {
+            phone.level = 100 * i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) / Math.max(1, i.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
+            phone.tenths = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+            phone.plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+            int health = i.getIntExtra(BatteryManager.EXTRA_HEALTH, 0);
+            phone.faulty = health == BatteryManager.BATTERY_HEALTH_DEAD || health == BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE
+                    || health == BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE;
+            long left = phone.left(SystemClock.elapsedRealtime() / 1000);
+            text(R.id.battery_pace, left < 0 ? "" : getString(phone.plugged ? R.string.enough_in : R.string.empty_in, span(left)));
+            int millivolts = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
+            fact(4, R.string.battery, String.format(Locale.ROOT, "%.2f V", millivolts / 1000f));
+            text(R.id.heat, String.format(Locale.ROOT, "%.1f °C", phone.tenths / 10f));
+            int heat = phone.tenths >= 450 ? R.color.bad : phone.tenths >= 400 ? R.color.warn : R.color.good;
+            ((TextView) findViewById(R.id.heat)).setTextColor(getColorNow(heat == R.color.good ? R.color.text : heat));
+            ((Chart) findViewById(R.id.heat_chart)).color(getColorNow(heat));
+            judgePhone();
+        }
+    };
+
+    private void judgePhone() {
+        if (phone.level == 0) return; // Android has not told anything yet
+        int[] verdict = phone.judge();
+        int color = verdict[0] == Vitals.BAD ? R.color.bad : verdict[0] == Vitals.CARE ? R.color.warn : R.color.good;
+        gauge(R.id.phone, color);
+        gauge(R.id.battery, color);
+        String level = String.valueOf(phone.level);
+        gaugeOf(R.id.phone).set(phone.level, level, "%", verdict[2] != 0 ? getString(verdict[2]) : Math.round(phone.tenths / 10f) + " °C");
+        gaugeOf(R.id.battery).set(phone.level, level, "%", getString(phone.plugged ? R.string.plugged_in : R.string.on_battery));
+        text(R.id.verdict, getString(verdict[1]));
+        ((TextView) findViewById(R.id.verdict)).setTextColor(getColorNow(verdict[0] == Vitals.FINE ? R.color.text : color));
+    }
+
+    /** Everything about the phone that Android doesn't announce by itself. */
+    private final Runnable lookInside = new Runnable() {
+        @Override public void run() {
+            handler.removeCallbacks(this);
+            handler.postDelayed(this, 5000);
+            long now = SystemClock.elapsedRealtime();
+            if (heatAt == 0 || now - heatAt >= 60000) {
+                heatAt = now;
+                Intent i = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                if (i != null) ((Chart) findViewById(R.id.heat_chart)).add(Math.max(0, i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10));
+            }
+            text(R.id.phone_uptime, getString(R.string.up_for, span(now / 1000)));
+
+            String processor = "";
+            String[] f = firstLine("/proc/stat").trim().split(" +");
+            if (f.length > 8) {
+                long[] times = {0, Long.parseLong(f[4]) + Long.parseLong(f[5])}; // all, and idle
+                for (int i = 1; i <= 8; i++) times[0] += Long.parseLong(f[i]);
+                if (phoneTimes != null && times[0] > phoneTimes[0]) {
+                    processor = 100 - 100 * (times[1] - phoneTimes[1]) / (times[0] - phoneTimes[0]) + "%";
+                }
+                phoneTimes = times;
+            }
+            int degrees = degrees(heatFile);
+            if (degrees > 0) processor += "  " + degrees + " °C";
+            fact(0, R.string.processor, processor);
+
+            ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+            ((ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(memory);
+            fact(1, R.string.ram, getString(R.string.free, size(memory.availMem)) + " / " + size(memory.totalMem));
+            StatFs storage = new StatFs(Environment.getDataDirectory().getPath());
+            phone.freeStorage = storage.getAvailableBytes();
+            fact(2, R.string.storage, getString(R.string.free, size(phone.freeStorage)) + " / " + size(storage.getTotalBytes()));
+            WifiInfo wifi = ((WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE)).getConnectionInfo();
+            boolean on = wifi != null && wifi.getNetworkId() != -1;
+            phone.signal = on ? wifi.getRssi() : 0;
+            fact(3, R.string.wifi, on ? wifi.getRssi() + " dBm, " + wifi.getLinkSpeed() + " Mbps" : getString(R.string.offline));
+            judgePhone();
+        }
+    };
+
+    private void fact(int i, int name, String value) {
+        LinearLayout list = (LinearLayout) findViewById(R.id.facts);
+        while (list.getChildCount() <= i) getLayoutInflater().inflate(R.layout.fact_row, list);
+        text(list.getChildAt(i), R.id.name, getString(name));
+        text(list.getChildAt(i), R.id.value, value);
+    }
+
+    private static File thermometer() {
+        File[] zones = new File("/sys/class/thermal").listFiles();
+        if (zones == null) return null;
+        for (File zone : zones) {
+            File heat = new File(zone, "temp");
+            if (firstLine(zone + "/type").contains("cpu") && degrees(heat) > 0) return heat;
+        }
+        return null;
+    }
+
+    /** Some phones count in thousandths. 0 when it can't be read or can't be true. */
+    private static int degrees(File heat) {
+        if (heat == null) return 0;
+        try {
+            int n = Integer.parseInt(firstLine(heat.getPath()).trim());
+            if (n >= 1000) n /= 1000;
+            return n > 0 && n < 130 ? n : 0;
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private static String firstLine(String path) {
+        try (BufferedReader in = new BufferedReader(new FileReader(path))) {
+            String line = in.readLine();
+            return line == null ? "" : line;
+        } catch (IOException e) {
+            return "";
+        }
     }
 
     /** What the computer only tells while its page is open. */
@@ -628,7 +1092,7 @@ public final class MainActivity extends Activity implements Link.Listener {
         }
     }
 
-    /** Glass keys, each with a hint of its own colour. */
+    /** Glass keys: Claude in clay, what can't be undone in red, the rest plain. */
     private void showButtons(JSONArray keys) {
         if (keys == null || shownButtons.equals(keys.toString())) return;
         shownButtons = keys.toString();
@@ -636,12 +1100,12 @@ public final class MainActivity extends Activity implements Link.Listener {
         column.removeAllViews();
         LinearLayout row = null;
         int perRow = keys.length() == 4 ? 2 : Math.min(keys.length() > 9 ? 4 : 3, keys.length());
-        int[] tints = {0xFFE08A6B, 0xFF5B9BF0, 0xFF4FBF85, 0xFFA78BFA, 0xFFE3B04B, 0xFF2DD4BF};
+        int first = keys.length() == 0 ? 0 : (keys.length() - 1) % perRow + 1; // a short row goes on top, so its wide keys are the first ones
         for (int i = 0; i < keys.length(); i++) {
             JSONObject key = keys.optJSONObject(i);
             final String label = key.optString("label");
             final boolean confirm = key.optBoolean("confirm");
-            if (i % perRow == 0) {
+            if (i == 0 || i >= first && (i - first) % perRow == 0) {
                 row = new LinearLayout(this);
                 LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, 0, 1);
                 if (i > 0) size.topMargin = dp(7);
@@ -662,7 +1126,7 @@ public final class MainActivity extends Activity implements Link.Listener {
             int picture = icon.isEmpty() || icon.equals("app") ? 0 // ic_app is the app's own icon
                     : getResources().getIdentifier("ic_" + icon, "drawable", getPackageName());
             b.setCompoundDrawablesWithIntrinsicBounds(0, picture == 0 ? R.drawable.ic_key : picture, 0, 0);
-            b.setBackground(glass(confirm ? getColorNow(R.color.bad) : tints[i % tints.length]));
+            b.setBackground(glass(getColorNow(confirm ? R.color.bad : icon.equals("chat") ? R.color.clay : R.color.key)));
             b.setStateListAnimator(null);
             b.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
@@ -672,23 +1136,31 @@ public final class MainActivity extends Activity implements Link.Listener {
                         act(confirm ? "confirmed" : "button", label);
                         return;
                     }
-                    sure = b;
-                    b.setTag(label);
-                    b.setText(R.string.tap_again);
-                    handler.postDelayed(forget, 3000);
+                    ask(b, R.string.tap_again);
                 }
             });
             LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -1, 1);
-            if (i % perRow > 0) size.leftMargin = dp(7);
+            if (row.getChildCount() > 0) size.leftMargin = dp(7);
             row.addView(b, size);
         }
+    }
+
+    private void ask(TextView b, int question) {
+        forget.run();
+        sure = b;
+        b.setTag(b.getText().toString());
+        b.setText(question);
+        handler.postDelayed(forget, 3000);
     }
 
     /** Takes back the question of a button that wants a second tap. */
     private final Runnable forget = new Runnable() {
         @Override public void run() {
             handler.removeCallbacks(this);
-            if (sure != null) sure.setText((String) sure.getTag());
+            if (sure != null) {
+                sure.setText((String) sure.getTag());
+                sure.setTextColor(getColorNow(R.color.text));
+            }
             sure = null;
         }
     };
@@ -786,7 +1258,7 @@ public final class MainActivity extends Activity implements Link.Listener {
         getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
         item.setBackgroundResource(ripple.resourceId);
         item.addView(line(title, 14, R.color.text));
-        item.addView(line(detail, 12, color));
+        item.addView(line(detail, 13, color));
         item.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { act("open", url); }
         });
