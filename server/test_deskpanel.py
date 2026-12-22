@@ -4,7 +4,7 @@ Run it only against a test service: it changes the volume and unpairs every phon
   XDG_CONFIG_HOME=/tmp/test python3 deskpanel.py &
   XDG_CONFIG_HOME=/tmp/test python3 test_deskpanel.py
 """
-import hashlib, json, socket, ssl, time
+import base64, hashlib, json, socket, ssl, time
 import deskpanel as d
 
 
@@ -32,6 +32,26 @@ def tap(s, f, do, value=None):
     return out
 
 
+# covers: only pictures may leave the computer, whatever a player names
+d.DIR.mkdir(parents=True, exist_ok=True)
+pic = d.DIR / "test cover.png"
+pic.write_bytes(b"\x89PNG\r\n" + b"x" * 20)
+assert d.fetch_art(pic.as_uri()) == pic.read_bytes()
+pic.write_bytes(b"\x89PNG\r\n" + b"x" * d.MAX_ART)
+assert d.fetch_art(pic.as_uri()) is None, "too big"
+pic.unlink()
+for url in (pic.as_uri(), "file:///etc/passwd", "http://127.0.0.1/a.png", "data:image/png,x", "https://[", ""):
+    assert d.fetch_art(url) is None, url
+assert [d.seconds(x) for x in ("61000000", "", "-5000000", str(2**63))] == [61, None, None, None]
+
+# version 1.0's own buttons are replaced, edited ones are kept
+new, edited = d.DEFAULT_CONFIG["buttons"], d.OLD_BUTTONS[0][:1]
+for before, after in ((d.OLD_BUTTONS[0], new), (d.OLD_BUTTONS[1], new), (edited, edited)):
+    d.save(d.CONFIG, {"buttons": before, "github_seconds": 60})
+    d.setup()
+    assert d.load(d.CONFIG, None) == {"buttons": after, "github_seconds": 60}
+d.save(d.CONFIG, d.DEFAULT_CONFIG)
+
 fp = connect()[2]
 assert fp == d.fingerprint()
 assert ask({"token": "nope"}) == {"error": "unpaired"}
@@ -55,6 +75,8 @@ state = json.loads(f.readline())
 print(json.dumps(state, indent=1))
 assert 0 <= state["pc"]["cpu"] <= 100 and state["pc"]["ram"][0] < state["pc"]["ram"][1]
 
+sent = next(m for m in tap(s, f, "apk") if "apk" in m)["apk"]
+assert (hashlib.sha256(base64.b64decode(sent)).hexdigest() if sent else "") == state["app"]
 assert any("note" in m for m in tap(s, f, "button", "rm -rf"))
 assert any("note" in m for m in tap(s, f, "open", "https://evil.example"))
 assert any("note" in m for m in tap(s, f, "volume", 900))

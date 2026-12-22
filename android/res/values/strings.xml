@@ -13,6 +13,13 @@
     <string name="cpu">CPU</string>
     <string name="ram">RAM</string>
     <string name="disk">Disk</string>
+    <string name="temp">Temp</string>
+    <string name="cool">Cool</string>
+    <string name="warm">Warm</string>
+    <string name="hot">Hot</string>
+    <string name="update">Update the app</string>
+    <string name="updating">Getting the update</string>
+    <string name="update_failed">The update didn\'t arrive. Try again.</string>
     <string name="github">GitHub</string>
     <string name="loading">Loading</string>
     <string name="no_prs">No open pull requests</string>

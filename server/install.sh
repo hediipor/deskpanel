@@ -16,7 +16,7 @@ if [ -n "$missing" ]; then
 fi
 
 mkdir -p "$HOME/.local/share/deskpanel" "$HOME/.config/systemd/user" "$HOME/.config/autostart"
-cp "$here/deskpanel.py" "$here/start.sh" "$HOME/.local/share/deskpanel/"
+cp "$here/deskpanel.py" "$here/start.sh" "$here/../android/deskpanel.apk" "$HOME/.local/share/deskpanel/"
 cp "$here/deskpanel.service" "$HOME/.config/systemd/user/"
 # started by the desktop at login, because the buttons need its display to open windows
 cat > "$HOME/.config/autostart/deskpanel.desktop" <<END
@@ -32,6 +32,10 @@ sleep 2
 systemctl --user is-active --quiet deskpanel || { journalctl --user -u deskpanel -n 20 --no-pager; exit 1; }
 
 command -v gh >/dev/null || echo "For the GitHub view: sudo apt install gh, then gh auth login"
-command -v claude >/dev/null || [ -x "$HOME/.local/bin/claude" ] || echo "Claude Code was not found, so its two buttons will open a terminal with an error."
+command -v claude-desktop >/dev/null || echo "The claude-desktop command was not found, so the Claude button will not work."
 echo
-python3 "$HOME/.local/share/deskpanel/deskpanel.py" pair
+if grep -q '[0-9a-f]' "$HOME/.config/deskpanel/paired.json" 2>/dev/null; then
+  echo "Updated. Your phone stays paired, and offers the new app if there is one."
+else
+  python3 "$HOME/.local/share/deskpanel/deskpanel.py" pair
+fi

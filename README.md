@@ -16,23 +16,34 @@ On the phone, open `android/deskpanel.apk` and allow installing from unknown sou
 
 ## Use
 
-- Long-press the computer's name on the panel to pair again or change the address.
+- Long-press the clock to pair again or change the address.
 - New code: `python3 ~/.local/share/deskpanel/deskpanel.py pair`
 - Forget every phone: `python3 ~/.local/share/deskpanel/deskpanel.py unpair`
 - Problems: `journalctl --user -u deskpanel -n 50`
 
+## Update
+
+    git pull
+    ./server/install.sh
+
+If the app changed too, the phone shows **Update the app** under the clock. Tap it, then **Install**: Android always
+asks for that last tap.
+
 ## Change the buttons
 
-Edit `~/.config/deskpanel/config.json`, then `systemctl --user restart deskpanel`. A button either opens an
-address or runs a command in a terminal:
+Edit `~/.config/deskpanel/config.json`, then `systemctl --user restart deskpanel`. A button starts a program, opens an
+address, or runs a command in a terminal:
 
-    {"label": "Claude", "open": "https://claude.ai/new"}
+    {"label": "Claude", "icon": "chat", "run": ["claude-desktop"]}
+    {"label": "News", "open": "https://news.ycombinator.com"}
     {"label": "My project", "terminal": "claude", "dir": "~/projects/mine"}
+
+Icons: `chat`, `chart` or `app` (used when there is none).
 
 ## Change the app
 
-`android/build.sh` builds it (packages listed at its top). Keep `signing.jks`: Android only updates an app
-that is signed with the same key.
+`android/build.sh` builds it (packages listed at its top). `signing.jks` signs it and stays out of git. Keep a
+copy: Android only updates an app signed with the same key, and anyone who has the key can sign as you.
 
 ## How it is protected
 

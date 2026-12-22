@@ -1,46 +1,51 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent">
-<LinearLayout android:id="@+id/panel" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:padding="6dp">
-    <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
-        <LinearLayout style="@style/Card" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:layout_marginEnd="6dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content">
-                <TextView android:id="@+id/host" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:textColor="@color/text" android:textSize="15sp" android:textStyle="bold" android:singleLine="true" android:ellipsize="end"/>
-                <TextView android:id="@+id/net" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="@color/dim" android:textSize="14sp" android:fontFamily="sans-serif-condensed" android:singleLine="true"/>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/room" android:layout_width="match_parent" android:layout_height="match_parent">
+<LinearLayout android:id="@+id/panel" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:padding="7dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="46">
+        <LinearLayout android:id="@+id/clock" android:orientation="vertical" android:gravity="center_vertical" android:paddingStart="8dp" android:layout_width="0dp" android:layout_weight="205" android:layout_height="match_parent">
+            <TextView android:id="@+id/host" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/dim" android:textSize="13sp" android:singleLine="true" android:ellipsize="end"/>
+            <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:baselineAligned="false">
+                <TextClock android:layout_width="wrap_content" android:layout_height="wrap_content" android:format12Hour="h:mm" android:format24Hour="HH:mm" android:textColor="@color/text" android:textSize="54sp" android:includeFontPadding="false" android:fontFamily="sans-serif-medium"/>
+                <TextClock android:layout_width="wrap_content" android:layout_height="wrap_content" android:format12Hour="ss" android:format24Hour="ss" android:textColor="@color/text" android:textSize="15sp" android:includeFontPadding="false" android:layout_marginStart="6dp" android:layout_marginTop="8dp" android:alpha="0.7"/>
             </LinearLayout>
-            <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:gravity="center_vertical">
-                <TextView android:layout_width="40dp" android:layout_height="wrap_content" android:text="@string/cpu" android:textColor="@color/dim" android:textSize="14sp"/>
-                <ProgressBar android:id="@+id/cpu_bar" style="@android:style/Widget.ProgressBar.Horizontal" android:layout_width="0dp" android:layout_weight="1" android:layout_height="6dp" android:max="100" android:progressDrawable="@drawable/bar" android:importantForAccessibility="no"/>
-                <TextView android:id="@+id/cpu" android:layout_width="96dp" android:layout_height="wrap_content" android:gravity="end" android:textColor="@color/text" android:textSize="16sp" android:fontFamily="sans-serif-condensed" android:singleLine="true"/>
-            </LinearLayout>
-            <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:gravity="center_vertical">
-                <TextView android:layout_width="40dp" android:layout_height="wrap_content" android:text="@string/ram" android:textColor="@color/dim" android:textSize="14sp"/>
-                <ProgressBar android:id="@+id/ram_bar" style="@android:style/Widget.ProgressBar.Horizontal" android:layout_width="0dp" android:layout_weight="1" android:layout_height="6dp" android:max="100" android:progressDrawable="@drawable/bar" android:importantForAccessibility="no"/>
-                <TextView android:id="@+id/ram" android:layout_width="96dp" android:layout_height="wrap_content" android:gravity="end" android:textColor="@color/text" android:textSize="16sp" android:fontFamily="sans-serif-condensed" android:singleLine="true"/>
-            </LinearLayout>
-            <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:gravity="center_vertical">
-                <TextView android:layout_width="40dp" android:layout_height="wrap_content" android:text="@string/disk" android:textColor="@color/dim" android:textSize="14sp"/>
-                <ProgressBar android:id="@+id/disk_bar" style="@android:style/Widget.ProgressBar.Horizontal" android:layout_width="0dp" android:layout_weight="1" android:layout_height="6dp" android:max="100" android:progressDrawable="@drawable/bar" android:importantForAccessibility="no"/>
-                <TextView android:id="@+id/disk" android:layout_width="96dp" android:layout_height="wrap_content" android:gravity="end" android:textColor="@color/text" android:textSize="16sp" android:fontFamily="sans-serif-condensed" android:singleLine="true"/>
-            </LinearLayout>
+            <TextClock android:layout_width="wrap_content" android:layout_height="wrap_content" android:format12Hour="EEEE d MMMM" android:format24Hour="EEEE d MMMM" android:textColor="@color/text" android:textSize="15sp" android:includeFontPadding="false" android:singleLine="true"/>
+            <TextView android:id="@+id/net" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:textColor="@color/dim" android:textSize="13sp" android:singleLine="true"/>
+            <Button android:id="@+id/update" android:layout_width="wrap_content" android:layout_height="38dp" android:layout_marginTop="4dp" android:paddingStart="16dp" android:paddingEnd="16dp" android:text="@string/update" android:textAllCaps="false" android:textSize="14sp" android:textColor="@color/clay_ink" android:background="@drawable/clay_button" android:visibility="gone"/>
         </LinearLayout>
-        <LinearLayout style="@style/Card" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent">
-            <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/text" android:textSize="17sp" android:textStyle="bold" android:singleLine="true" android:ellipsize="end"/>
-            <TextView android:id="@+id/artist" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/dim" android:textSize="14sp" android:singleLine="true" android:ellipsize="end"/>
-            <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:gravity="center">
-                <ImageButton android:id="@+id/previous" style="@style/IconButton" android:src="@drawable/ic_previous" android:contentDescription="@string/previous"/><ImageButton android:id="@+id/play" style="@style/IconButton" android:src="@drawable/ic_play" android:contentDescription="@string/play"/><ImageButton android:id="@+id/next" style="@style/IconButton" android:src="@drawable/ic_next" android:contentDescription="@string/next"/>
-            </LinearLayout>
-            <LinearLayout android:layout_width="match_parent" android:layout_height="40dp" android:gravity="center_vertical">
-                <ImageButton android:id="@+id/mute" style="@style/IconButton" android:src="@drawable/ic_sound" android:contentDescription="@string/mute"/>
-                <SeekBar android:id="@+id/volume" android:layout_width="0dp" android:layout_weight="1" android:layout_height="40dp" android:max="100" android:contentDescription="@string/volume"/>
-                <TextView android:id="@+id/volume_text" android:layout_width="32dp" android:layout_height="wrap_content" android:gravity="end" android:textColor="@color/text" android:textSize="16sp" android:fontFamily="sans-serif-condensed"/>
-            </LinearLayout>
-        </LinearLayout>
+        <local.deskpanel.Gauge android:id="@+id/cpu" android:tag="@string/cpu" android:background="@drawable/card" android:layout_width="0dp" android:layout_weight="80" android:layout_height="match_parent" android:layout_marginStart="7dp"/>
+        <local.deskpanel.Gauge android:id="@+id/ram" android:tag="@string/ram" android:background="@drawable/card" android:layout_width="0dp" android:layout_weight="80" android:layout_height="match_parent" android:layout_marginStart="7dp"/>
+        <local.deskpanel.Gauge android:id="@+id/disk" android:tag="@string/disk" android:background="@drawable/card" android:layout_width="0dp" android:layout_weight="80" android:layout_height="match_parent" android:layout_marginStart="7dp"/>
+        <local.deskpanel.Gauge android:id="@+id/temp" android:tag="@string/temp" android:background="@drawable/card" android:layout_width="0dp" android:layout_weight="80" android:layout_height="match_parent" android:layout_marginStart="7dp"/>
     </LinearLayout>
-    <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:layout_marginTop="6dp">
-        <LinearLayout android:id="@+id/buttons" android:orientation="vertical" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:layout_marginEnd="6dp"/>
-        <LinearLayout style="@style/Card" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent">
-            <TextView android:id="@+id/github_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/github" android:textColor="@color/text" android:textSize="15sp" android:textStyle="bold"/>
-            <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"><LinearLayout android:id="@+id/prs" android:orientation="vertical" android:layout_width="match_parent" android:layout_height="wrap_content"/></ScrollView>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="54" android:layout_marginTop="7dp">
+        <LinearLayout android:id="@+id/media" style="@style/Card" android:layout_width="0dp" android:layout_weight="293" android:layout_height="match_parent">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:gravity="center_vertical">
+                <ImageView android:id="@+id/art" android:layout_width="70dp" android:layout_height="70dp" android:background="@drawable/art_empty" android:src="@drawable/ic_note" android:scaleType="center" android:importantForAccessibility="no"/>
+                <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical" android:layout_marginStart="12dp">
+                    <TextView android:id="@+id/source" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/dim" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" android:fontFamily="sans-serif-medium"/>
+                    <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/text" android:textSize="18sp" android:singleLine="true" android:ellipsize="end" android:fontFamily="sans-serif-medium"/>
+                    <TextView android:id="@+id/artist" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/dim" android:textSize="14sp" android:singleLine="true" android:ellipsize="end"/>
+                </LinearLayout>
+            </LinearLayout>
+            <LinearLayout android:id="@+id/timeline" android:layout_width="match_parent" android:layout_height="16dp" android:gravity="center_vertical">
+                <TextView android:id="@+id/position" android:layout_width="38dp" android:layout_height="wrap_content" android:gravity="start" android:textColor="@color/dim" android:textSize="12sp" android:fontFamily="sans-serif-condensed"/>
+                <ProgressBar android:id="@+id/progress" style="@android:style/Widget.ProgressBar.Horizontal" android:layout_width="0dp" android:layout_weight="1" android:layout_height="4dp" android:progressDrawable="@drawable/bar" android:importantForAccessibility="no"/>
+                <TextView android:id="@+id/length" android:layout_width="38dp" android:layout_height="wrap_content" android:gravity="end" android:textColor="@color/dim" android:textSize="12sp" android:fontFamily="sans-serif-condensed"/>
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center_vertical">
+                <ImageButton android:id="@+id/previous" style="@style/IconButton" android:layout_width="40dp" android:src="@drawable/ic_previous" android:contentDescription="@string/previous"/>
+                <ImageButton android:id="@+id/play" android:layout_width="44dp" android:layout_height="44dp" android:background="@drawable/round_button" android:scaleType="center" android:src="@drawable/ic_play" android:contentDescription="@string/play"/>
+                <ImageButton android:id="@+id/next" style="@style/IconButton" android:layout_width="40dp" android:src="@drawable/ic_next" android:contentDescription="@string/next"/><ImageButton android:id="@+id/mute" style="@style/IconButton" android:layout_width="40dp" android:src="@drawable/ic_sound" android:contentDescription="@string/mute"/>
+                <SeekBar android:id="@+id/volume" android:layout_width="0dp" android:layout_weight="1" android:layout_height="44dp" android:max="100" android:progressTint="@color/text" android:thumbTint="@color/text" android:paddingStart="9dp" android:paddingEnd="9dp" android:contentDescription="@string/volume"/>
+                <TextView android:id="@+id/volume_text" android:layout_width="24dp" android:layout_height="wrap_content" android:gravity="end" android:textColor="@color/text" android:textSize="14sp" android:fontFamily="sans-serif-condensed"/>
+            </LinearLayout>
+        </LinearLayout>
+        <LinearLayout android:orientation="vertical" android:layout_width="0dp" android:layout_weight="255" android:layout_height="match_parent" android:layout_marginStart="7dp">
+            <LinearLayout android:id="@+id/buttons" android:orientation="vertical" android:layout_width="match_parent" android:layout_height="wrap_content"/>
+            <LinearLayout style="@style/Card" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+                <TextView android:id="@+id/github_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/github" android:textColor="@color/dim" android:textSize="12sp" android:fontFamily="sans-serif-medium"/>
+                <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"><LinearLayout android:id="@+id/prs" android:orientation="vertical" android:layout_width="match_parent" android:layout_height="wrap_content"/></ScrollView>
+            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>

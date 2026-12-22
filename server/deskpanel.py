@@ -5,7 +5,7 @@
   deskpanel.py pair     show the address and a one-time code to type on the phone
   deskpanel.py unpair   forget every paired phone
 """
-import asyncio, hashlib, hmac, json, os, re, secrets, shutil, signal, socket, ssl, subprocess, sys, time
+import asyncio, base64, hashlib, hmac, json, os, re, secrets, shutil, signal, socket, ssl, subprocess, sys, time, urllib.parse, urllib.request
 from pathlib import Path
 
 PORT = 8770
@@ -14,16 +14,30 @@ CONFIG, CERT, KEY = DIR / "config.json", DIR / "cert.pem", DIR / "key.pem"
 PAIRED, PAIRING = DIR / "paired.json", DIR / "pairing.json"
 ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no I, L, O, 0 or 1: they look alike
 PAIR_SECONDS, PAIR_TRIES, MAX_CLIENTS = 300, 5, 8
+MAX_ART = 1_000_000
+APK = Path(__file__).with_name("deskpanel.apk")  # the phone updates itself from this
 
 DEFAULT_CONFIG = {
     "buttons": [
+        {"label": "Claude", "icon": "chat", "run": ["claude-desktop"]},
+        # not in Anthropic's list of supported links, so an update of Claude Desktop may break it
+        {"label": "Usage", "icon": "chart", "open": "claude://claude.ai/settings/usage"},
+    ],
+    "github_seconds": 120,
+}
+# what earlier versions wrote; setup() replaces these only if nobody edited them
+OLD_BUTTONS = [
+    [
         {"label": "Claude", "open": "https://claude.ai/new"},
         {"label": "Claude Code", "terminal": "claude", "dir": "~"},
         {"label": "Resume session", "terminal": "claude --resume", "dir": "~"},
         {"label": "Usage", "open": "https://claude.ai/settings/usage"},
     ],
-    "github_seconds": 120,
-}
+    [
+        {"label": "Claude", "run": ["claude-desktop"]},
+        {"label": "Usage", "open": "claude://claude.ai/settings/usage"},
+    ],
+]
 
 GITHUB_QUERY = """{
   mine: search(query: "is:open is:pr author:@me archived:false sort:updated-desc", type: ISSUE, first: 8) { nodes { ...pr } }
@@ -56,8 +70,11 @@ def load(path, default):
 def setup():
     DIR.mkdir(parents=True, exist_ok=True)
     DIR.chmod(0o700)
-    if not CONFIG.exists():
+    config = load(CONFIG, None)
+    if config is None:
         save(CONFIG, DEFAULT_CONFIG)
+    elif config.get("buttons") in OLD_BUTTONS:
+        save(CONFIG, {**config, "buttons": DEFAULT_CONFIG["buttons"]})
     if not (CERT.exists() and KEY.exists()):
         subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
                         "-nodes", "-days", "7300", "-subj", "/CN=deskpanel", "-keyout", KEY, "-out", CERT],
@@ -146,6 +163,15 @@ def cpu_temp():
     return None
 
 
+def cpu_ghz():
+    """The average clock of all cores, or None where the kernel doesn't tell."""
+    try:
+        khz = [int(p.read_text()) for p in Path("/sys/devices/system/cpu").glob("cpu[0-9]*/cpufreq/scaling_cur_freq")]
+    except (OSError, ValueError):
+        return None
+    return round(sum(khz) / len(khz) / 1e6, 1) if khz else None
+
+
 class Stats:
     def __init__(self):
         self.cpu, self.net, self.at = cpu_times(), net_bytes(), time.monotonic()
@@ -160,19 +186,51 @@ class Stats:
         mem = {k: int(v.split()[0]) * 1024 for k, v in
                (l.split(":", 1) for l in Path("/proc/meminfo").read_text().splitlines())}
         disk = shutil.disk_usage("/")
-        return {"cpu": min(100, max(0, round(busy))), "temp": cpu_temp(), "down": down, "up": up,
+        return {"cpu": min(100, max(0, round(busy))), "temp": cpu_temp(), "ghz": cpu_ghz(), "down": down, "up": up,
                 "ram": [mem["MemTotal"] - mem["MemAvailable"], mem["MemTotal"]],
                 "disk": [disk.used, disk.used + disk.free]}
 
 
+def seconds(microseconds):
+    """Players leave the time empty, or send nonsense for a live stream."""
+    try:
+        n = int(microseconds) // 1_000_000
+    except ValueError:
+        return None
+    return n if 0 <= n < 1_000_000 else None
+
+
 async def read_media():
-    ok, out = await run("playerctl", "-a", "metadata", "--format",
-                        "{{playerInstance}}\x1f{{status}}\x1f{{title}}\x1f{{artist}}")
-    rows = [r for r in (l.split("\x1f") for l in out.splitlines()) if len(r) == 4]
+    ok, out = await run("playerctl", "-a", "metadata", "--format", "\x1f".join((
+        "{{playerInstance}}", "{{playerName}}", "{{status}}", "{{title}}", "{{artist}}",
+        "{{position}}", "{{mpris:length}}", "{{mpris:artUrl}}")))
+    rows = [r for r in (l.split("\x1f") for l in out.splitlines()) if len(r) == 8]
     if not ok or not rows:
         return None
-    r = next((r for r in rows if r[1] == "Playing"), rows[0])
-    return {"player": r[0], "playing": r[1] == "Playing", "title": r[2][:200], "artist": r[3][:200]}
+    r = next((r for r in rows if r[2] == "Playing"), rows[0])
+    return {"player": r[0], "source": r[1], "playing": r[2] == "Playing", "title": r[3][:200], "artist": r[4][:200],
+            "position": seconds(r[5]), "length": seconds(r[6]), "art_url": r[7]}
+
+
+def fetch_art(url):
+    """The cover's bytes, or None. Only pictures: a player could name any file, and this one leaves the computer."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        if u.scheme == "file":
+            path = Path(urllib.parse.unquote(u.path))
+            if not path.is_file():
+                return None
+            with path.open("rb") as f:
+                data = f.read(MAX_ART + 1)
+        elif u.scheme == "https":
+            with urllib.request.urlopen(url, timeout=8) as f:
+                data = f.read(MAX_ART + 1)
+        else:
+            return None
+    except (OSError, ValueError):
+        return None
+    picture = data.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n")) or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")
+    return data if picture and len(data) <= MAX_ART else None
 
 
 async def read_volume():
@@ -217,8 +275,11 @@ class Service:
     def __init__(self):
         self.config, self.fp = load(CONFIG, DEFAULT_CONFIG), fingerprint()
         self.buttons = {b["label"]: b for b in self.config["buttons"]}
-        self.clients, self.connections, self.children = set(), 0, set()
+        self.clients, self.connections, self.children = {}, 0, set()  # clients: writer -> [token hash, art it has]
         self.stats, self.github, self.media = Stats(), None, None
+        self.art_id, self.art = "", None
+        self.apk = APK.read_bytes() if APK.exists() else b""
+        self.app = hashlib.sha256(self.apk).hexdigest() if self.apk else ""
         self.wake, self.github_at = asyncio.Event(), 0
 
     async def refresh_github(self):
@@ -227,6 +288,12 @@ class Service:
         except (ValueError, KeyError, TypeError) as e:
             print("GitHub answer not understood:", repr(e), file=sys.stderr)
             self.github = {"error": "GitHub gave an unexpected answer"}
+
+    async def refresh_art(self, art_id, url):
+        data = await asyncio.to_thread(fetch_art, url)
+        if art_id == self.art_id:  # the track may have changed meanwhile
+            self.art = base64.b64encode(data).decode() if data else None
+            self.wake.set()
 
     async def broadcast(self):
         """Reads the computer only while a phone is watching."""
@@ -237,14 +304,26 @@ class Service:
                     self.github_at = now
                     self.spawn(self.refresh_github())
                 self.media, volume = await asyncio.gather(read_media(), read_volume())
+                if self.media:
+                    # some players reuse one file name for every cover, so the title counts too
+                    url = self.media.pop("art_url")
+                    art_id = hashlib.sha256(f"{url} {self.media['title']}".encode()).hexdigest()[:16] if url else ""
+                    if art_id != self.art_id:
+                        self.art_id, self.art = art_id, None
+                        self.spawn(self.refresh_art(art_id, url))
+                    self.media["art"] = self.art_id if self.art else ""
                 state = {"host": socket.gethostname(), "pc": self.stats.read(), "media": self.media,
-                         "volume": volume, "github": self.github, "buttons": list(self.buttons)}
+                         "volume": volume, "github": self.github, "app": self.app,
+                         "keys": [{"label": k, "icon": b.get("icon", "")} for k, b in self.buttons.items()]}
                 paired = load(PAIRED, [])
-                for writer, key in list(self.clients):
-                    if key not in paired or writer.transport.get_write_buffer_size() > 200_000:
+                for writer, (key, has_art) in list(self.clients.items()):
+                    if key not in paired or writer.transport.get_write_buffer_size() > 3 * MAX_ART:
                         writer.close()  # unpaired, or gone without saying so
-                    else:
-                        send(writer, state)
+                        continue
+                    if self.media and self.art and has_art != self.art_id:
+                        self.clients[writer][1] = self.art_id
+                        send(writer, {"art": self.art_id, "data": self.art})
+                    send(writer, state)
             try:
                 await asyncio.wait_for(self.wake.wait(), 1.5)
             except asyncio.TimeoutError:
@@ -280,6 +359,8 @@ class Service:
             b = self.buttons[value]
             if "open" in b:
                 await self.launch(["xdg-open", b["open"]])
+            elif "run" in b:
+                await self.launch(b["run"])
             else:  # an interactive shell, so PATH is the one from the person's own terminal
                 await self.launch(["x-terminal-emulator", "-e", "bash", "-ic", b["terminal"] + "; exec bash"],
                                   Path(b.get("dir", "~")).expanduser())
@@ -293,7 +374,6 @@ class Service:
             writer.close()
             return
         self.connections += 1
-        me = None
         try:
             hello = json.loads(await asyncio.wait_for(reader.readline(), 10))
             if isinstance(hello.get("pair"), str):
@@ -305,8 +385,7 @@ class Service:
                 send(writer, {"error": "unpaired"})
                 await writer.drain()
                 return
-            me = (writer, hashlib.sha256(token.encode()).hexdigest())
-            self.clients.add(me)
+            self.clients[writer] = [hashlib.sha256(token.encode()).hexdigest(), ""]
             self.wake.set()
             # the phone pings every 10 s, so silence means it is gone
             while line := await asyncio.wait_for(reader.readline(), 40):
@@ -315,6 +394,9 @@ class Service:
                     continue
                 if not is_paired(token):
                     break
+                if msg.get("do") == "apk":
+                    send(writer, {"apk": base64.b64encode(self.apk).decode()})
+                    continue
                 try:
                     await self.act(msg)
                 except (OSError, ValueError) as e:
@@ -324,7 +406,7 @@ class Service:
             pass  # not our phone, or the Wi-Fi dropped: the phone reconnects by itself
         finally:
             self.connections -= 1
-            self.clients.discard(me)
+            self.clients.pop(writer, None)
             writer.close()
 
 
