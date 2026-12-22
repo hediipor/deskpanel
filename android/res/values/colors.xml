@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ground">#12100E</color>
+    <color name="card">#1F1C19</color>
+    <color name="track">#38332E</color>
+    <color name="press">#33FFFFFF</color>
+    <color name="text">#F3EDE4</color>
+    <color name="dim">#A89F94</color>
+    <color name="clay">#D97757</color>
+    <color name="clay_ink">#1B0F0A</color>
+    <color name="good">#8DBB6A</color>
+    <color name="warn">#E3B04B</color>
+    <color name="bad">#EE6A5F</color>
+</resources>

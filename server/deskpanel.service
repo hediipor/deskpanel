@@ -1,0 +1,9 @@
+[Unit]
+Description=DeskPanel, the phone control panel
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/share/deskpanel/deskpanel.py
+Restart=on-failure
+RestartSec=5
+# terminals opened from the phone keep running when the service restarts
+KillMode=process
